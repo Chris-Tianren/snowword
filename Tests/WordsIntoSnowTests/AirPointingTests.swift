@@ -96,6 +96,77 @@ final class AirPointingTests: XCTestCase {
         XCTAssertTrue(g.writing)
     }
 
+    // Screen-space skeletons from the reported B-mode draw and lift frames.
+    // A partially folded index can still have a nearly straight overall chord.
+    private func reportedLiftPose(bent: Bool, offsetX: CGFloat = 0, skipDIP: Bool = false) -> AirHand {
+        let keys: [AirJoint] = [.indexMCP, .indexPIP, .indexDIP, .indexTip, .middleMCP, .wrist]
+        let pixels: [(CGFloat, CGFloat)] = bent
+            ? [(1498,1102), (1472,1019), (1427,981), (1360,932), (1613,1092), (1666,1384)]
+            : [(1379,1030), (1305,943), (1234,871), (1156,782), (1468,998), (1618,1387)]
+        var joints: [AirJoint: AirLandmark] = [:]
+        for (key, pixel) in zip(keys, pixels) where !(skipDIP && key == .indexDIP) {
+            let location = CGPoint(x: 1-(pixel.0+offsetX)/3024, y: (1832-pixel.1)/1700)
+            joints[key] = AirLandmark(position: location, confidence: 0.95)
+        }
+        return AirHand(joints: joints, chirality: .right)
+    }
+
+    func testBendDuringWritingStopsInkThroughTravelAndRestartsSeparately() throws {
+        for skipDIP in [false, true] {
+            var gesture = AirGesture()
+            gesture.tuning.liftTime = 0.15
+            var snow = SnowfieldBrush(extent: canvas)
+            func feed(_ i: Int, bent: Bool, offset: CGFloat = 0) {
+                let wasWriting = gesture.writing
+                frame(reportedLiftPose(bent: bent, offsetX: offset, skipDIP: skipDIP), i, &gesture)
+                if wasWriting && !gesture.writing { snow.receive(.ended(nil)) }
+                for (j, p) in gesture.samples.enumerated() {
+                    snow.receive(gesture.begins && j == 0 ? .began(p) : .moved(p))
+                }
+            }
+            for i in 0...4 { feed(i, bent: false) }
+            XCTAssertTrue(gesture.writing)
+            let first = try XCTUnwrap(gesture.position)
+            let written = snow.heights
+            feed(5, bent: true)
+            XCTAssertFalse(gesture.writing)
+            XCTAssertTrue(gesture.samples.isEmpty)
+            for i in 6...18 { feed(i, bent: true, offset: CGFloat(i-5)*18) }
+            XCTAssertFalse(gesture.writing)
+            XCTAssertTrue(snow.heights == written, "Moving a lifted hand changed the snow")
+            feed(19, bent: false, offset: 234)
+            XCTAssertFalse(gesture.writing)
+            feed(20, bent: false, offset: 234)
+            feed(21, bent: false, offset: 234)
+            XCTAssertTrue(gesture.begins)
+            let second = try XCTUnwrap(gesture.position)
+            func height(at p: CGPoint) -> Float16 {
+                snow.heights[Int(p.y*Double(snow.height))*snow.width + Int(p.x*Double(snow.width))]
+            }
+            XCTAssertLessThan(height(at: first), 0)
+            XCTAssertLessThan(height(at: second), 0)
+            XCTAssertEqual(height(at: CGPoint(x: (first.x+second.x)/2, y: (first.y+second.y)/2)), 0)
+        }
+    }
+
+    func testDistalCurlLiftsAndASingleStraightFrameDuringTravelCannotRestartInk() throws {
+        let straight = reportedLiftPose(bent: false)
+        var curled = straight.joints
+        let dip = try XCTUnwrap(curled[.indexDIP])
+        // Curl just the last segment, leaving the PIP aligned with the proximal bone.
+        curled[.indexTip] = AirLandmark(position: CGPoint(x: dip.position.x, y: dip.position.y+0.055),
+                                         confidence: dip.confidence)
+        let lifted = AirHand(joints: curled, chirality: straight.chirality)
+        var gesture = AirGesture()
+        for i in 0...4 { frame(straight, i, &gesture) }
+        XCTAssertTrue(gesture.writing)
+        for (i, hand) in [lifted, lifted, straight, lifted, lifted].enumerated() {
+            frame(hand, i+5, &gesture)
+            XCTAssertFalse(gesture.writing)
+            XCTAssertTrue(gesture.samples.isEmpty)
+        }
+    }
+
     func testCurlingIndexLiftsAndAmbiguousPartialHandsCannotJoinStrokes() {
         var g = AirGesture()
         let h = pointing(low: true,wristConfidence: 0)

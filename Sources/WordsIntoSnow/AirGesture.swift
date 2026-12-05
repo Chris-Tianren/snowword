@@ -23,6 +23,12 @@ struct AirMapper {
 
 private extension CGPoint {
     func distance(_ other: CGPoint) -> CGFloat { hypot(x-other.x, y-other.y) }
+    /// Cosine of the turn at this joint. A straight, forward chain scores one.
+    func alignment(from start: CGPoint, to end: CGPoint) -> CGFloat {
+        let lengths = distance(start) * distance(end)
+        guard lengths > 0 else { return 0 }
+        return ((x-start.x)*(end.x-x) + (y-start.y)*(end.y-y)) / lengths
+    }
     func blend(_ other: CGPoint, _ alpha: Double) -> CGPoint {
         CGPoint(x: x + alpha*(other.x-x), y: y + alpha*(other.y-y))
     }
@@ -192,8 +198,16 @@ struct AirGesture {
         let pointing: Bool
         switch tuning.scheme {
         case .bend:
-            guard index != nil else { lose("食指关节置信度不足"); return }
-            pointing = extended
+            guard let root = indexBase, let pip = knuckle else { lose("食指关节置信度不足"); return }
+            // A localized bend can leave the whole finger's chord almost as long
+            // as its arc. Test the unsmoothed camera joints before emitting ink.
+            var alignment = pip.alignment(from: root, to: tip)
+            if let dip = joint(.indexDIP) {
+                alignment = min(alignment, pip.alignment(from: root, to: dip),
+                                dip.alignment(from: pip, to: tip))
+            }
+            let maxBendDegrees = writing ? 29.0 : 24.0
+            pointing = extended && alignment >= cos(maxBendDegrees * .pi / 180)
         case .openPalm:
             guard index != nil, !others.isEmpty else { lose("判断张掌所需关节不足"); return }
             pointing = !openPalm && ((writing && others.count >= 2) || (extended && folded))
