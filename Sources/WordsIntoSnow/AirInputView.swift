@@ -21,6 +21,9 @@ final class AirInputView: NSView {
     private let access: AirCameraAccess
     private var capture: AirVideoSource?
     private var gesture = AirGesture()
+    let backdrop = AirCameraBackdrop(frame: .zero)
+    private var layers = AirLayers()
+    private var spaceStart: Double?
     private var generation = 0
     private var watchdog: Timer?
     private var lastFrameTime = 0.0
@@ -36,10 +39,33 @@ final class AirInputView: NSView {
     private let secondary = NSButton()
     private let tip = TipShadow(frame: CGRect(x: 0,y: 0,width: 26,height: 26))
     private let hint = NSTextField(labelWithString: "")
-    private let guide = airText("Hold one hand in front of the camera. Extend only your index finger to write. Relax it to lift. Sweep the little-finger side of a closed fist to smooth snow. Choose Mouse Drawing to stop the camera. Video is processed live on this Mac and is never saved or uploaded.",
-                                "将一只手放在摄像头前。单独伸出食指书写，收回食指即可移笔。握拳，用小指侧来回扫动抚平雪地。选「鼠标书写」即可关闭摄像头。画面仅在本机实时识别，不保存、不上传。")
+    private var guide: String {
+        let instruction: String
+        switch gesture.tuning.scheme {
+        case .openPalm:
+            instruction = airText("Point with your index to start and open your palm to lift.",
+                                  "单独伸出食指起笔，张开手掌抬笔。")
+        case .bend:
+            instruction = airText("Extend your index to write and bend it to lift.",
+                                  "伸直食指书写，弯曲食指移笔。")
+        case .pinch:
+            instruction = airText("Pinch your thumb and index to write and release to lift.",
+                                  "拇指与食指捏合书写，松开移笔。")
+        case .space:
+            instruction = airText("Aim with your index. Hold Space in Snowfield to write and release it to lift.",
+                                  "用食指定位，在雪原中按住空格书写，松开移笔。")
+        }
+        let erase = gesture.tuning.scheme == .space
+            ? airText("Click Smooth Snow to clear.", "点击「抚平雪地」可重新开始。")
+            : airText("Sweep the side of your fist to smooth snow.", "握拳并用小指侧扫动以局部抚平。")
+        return [airText("Hold one hand in view.", "将一只手放入镜头。"), instruction, erase,
+                airText("Choose Mouse Drawing to stop the camera. Video stays on this Mac and is never saved.",
+                        "选择「鼠标书写」关闭摄像头。画面仅在本机实时处理，不保存。")].joined(separator: " ")
+    }
 #if DEBUG
     private var debug: AirDebugView?
+    private let guides = AirGuides()
+    private let labButton = NSButton(title: "Air Drawing Lab", target: nil, action: nil)
     private let allowDebug: Bool
 #endif
 
@@ -48,6 +74,7 @@ final class AirInputView: NSView {
         self.canvas = canvas
 #if DEBUG
         allowDebug = devMode
+        if devMode { gesture.tuning = AirPresetStore().current }
 #endif
         super.init(frame: canvas.bounds)
         autoresizingMask = [.width,.height]
@@ -62,6 +89,19 @@ final class AirInputView: NSView {
         help.setAccessibilityLabel(airText("Air Drawing guide","空中书写指南"))
         let controls = NSStackView(views: [picker,help])
         controls.spacing = 8
+#if DEBUG
+        if allowDebug {
+            labButton.bezelStyle = .inline
+            labButton.target = self
+            labButton.action = #selector(toggleDebug)
+            labButton.toolTip = "Air Drawing Lab (⌘⇧G)"
+            controls.addArrangedSubview(labButton)
+            guides.frame = bounds
+            guides.autoresizingMask = [.width,.height]
+            guides.isHidden = true
+            addSubview(guides)
+        }
+#endif
         let glass = FrostedCapsule()
         addSubview(glass)
         glass.addSubview(controls)
@@ -120,6 +160,9 @@ final class AirInputView: NSView {
         isInteractive = enabled
         picker.isEnabled = enabled
         help.isEnabled = enabled
+#if DEBUG
+        labButton.isEnabled = enabled
+#endif
         if !enabled { stop() }
     }
 
@@ -211,6 +254,8 @@ final class AirInputView: NSView {
             self.cameraFailure()
         })
         capture = camera
+        canvas?.configureStroke(gesture.tuning)
+        camera.showPreview(layers.camera)
         lastFrameTime = ProcessInfo.processInfo.systemUptime
         lastHandTime = lastFrameTime
         hint.stringValue = airText("Finding your hand…","正在寻找手部…")
@@ -245,20 +290,31 @@ final class AirInputView: NSView {
         capture = nil
         awaitingActivation = false
         breakStroke()
+        let tuning = gesture.tuning
         gesture = AirGesture()
+        gesture.tuning = tuning
+        canvas?.pendingCaptureTime = nil
+        canvas?.configureStroke(AirTuning())
+        canvas?.alphaValue = 1
+        backdrop.clear()
         phase = .mouse
         picker.selectedSegment = 0
         canvas?.mouseDrawing = true
         closeCard()
         hint.stringValue = ""
 #if DEBUG
+        guides.isHidden = true
         debug?.removeFromSuperview()
         debug = nil
 #endif
     }
 
     func breakStroke() {
-        if gesture.state == .drawing { canvas?.receive(.ended(nil)) }
+        spaceStart = nil
+        if gesture.writing { canvas?.receive(.ended(nil)) }
+#if DEBUG
+        guides.reset()
+#endif
         gesture.lose()
         showTip(nil, opacity: 0)
     }
@@ -285,26 +341,41 @@ final class AirInputView: NSView {
     private func consume(_ frame: AirFrame) {
         guard phase == .capturing, let canvas else { return }
         let now = ProcessInfo.processInfo.systemUptime
-        guard now-frame.time < gesture.tuning.maxGap else { breakStroke(); return }
         let mapper = AirMapper(camera: frame.size, canvas: canvas.bounds.size, tuning: gesture.tuning)
+        let projection = AirProjection(camera: frame.size, canvas: canvas.bounds.size, mapper: mapper, aligned: layers.aligned)
+        if layers.camera, let image = frame.preview {
+            backdrop.display(image, projection: projection)
+            canvas.alphaValue = 1-layers.opacity
+        }
+        lastFrameTime = now
         let previous = gesture.state
         let previousPosition = gesture.position
-        gesture.update(frame.hands,time: frame.time,camera: frame.size,mapper: mapper)
-        lastFrameTime = now
-        if previous == .drawing && gesture.state != .drawing { canvas.receive(.ended(nil)) }
-        if let p = gesture.position {
-            lastHandTime = now
-            hint.stringValue = ""
-            switch gesture.state {
-            case .drawing: canvas.receive(previous == .drawing ? .moved(p) : .began(p))
-            case .erasing:
-                if previous == .erasing, let previousPosition { canvas.erase(from: previousPosition, to: p) }
-            default: break
+        let wasWriting = gesture.writing
+        if now-frame.time >= gesture.tuning.maxGap {
+            breakStroke()
+        } else {
+            gesture.update(frame.hands,time: frame.samplePTS ?? frame.time,camera: frame.size,mapper: mapper,
+                           spaceHeld: spaceStart.map { frame.time >= $0 } == true)
+            if wasWriting && !gesture.writing { canvas.receive(.ended(nil)) }
+            if gesture.state == .trackingLost { spaceStart = nil }
+            if gesture.position != nil {
+                lastHandTime = now
+                hint.stringValue = ""
+            }
+            if !gesture.samples.isEmpty {
+                for (index,p) in gesture.samples.enumerated() {
+                    canvas.receive(gesture.begins && index == 0 ? .began(p) : .moved(p), captured: frame.captureHostTime)
+                }
+            } else if previous == .erasing, gesture.state == .erasing, let previousPosition, let p = gesture.position {
+                canvas.erase(from: previousPosition,to: p,captured: frame.captureHostTime)
             }
         }
-        showTip(gesture.position, opacity: gesture.state == .drawing ? 0.23 : 1)
+        showTip(gesture.position, opacity: gesture.writing ? 0.23 : 1)
 #if DEBUG
-        debug?.update(frame, gesture: gesture, mapper: mapper, rendered: canvas.renderedFrames)
+        if let debug {
+            guides.update(frame: frame, gesture: gesture, mapper: mapper, projection: projection)
+            debug.update(frame: frame, gesture: gesture, canvas: canvas, received: now)
+        }
 #endif
     }
 
@@ -320,18 +391,55 @@ final class AirInputView: NSView {
     }
 
 #if DEBUG
-    func toggleDebug() {
-        guard allowDebug, phase == .capturing else { return }
-        if let debug { debug.removeFromSuperview(); self.debug = nil; capture?.showPreview(false); return }
-        let view = AirDebugView(frame: CGRect(x: 22,y: 20,width: 340,height: 418))
-        view.configure(tuning: gesture.tuning) { [weak self] cutoff, confidence in
-            self?.breakStroke()
-            self?.gesture.tuning.minCutoff = cutoff
-            self?.gesture.tuning.confidence = Float(confidence)
+    func releaseSpace() {
+        if spaceStart != nil { breakStroke() }
+    }
+
+    func handleSpace(_ event: NSEvent) -> Bool {
+        guard phase == .capturing, gesture.tuning.scheme == .space, event.keyCode == 49,
+              event.type == .keyDown || event.type == .keyUp else { return false }
+        if event.type == .keyUp {
+            if spaceStart != nil { breakStroke(); return true }
+            return false
         }
+        guard event.modifierFlags.intersection([.control,.command,.option]).isEmpty,
+              !(window?.firstResponder is NSText), window?.isKeyWindow == true else { return false }
+        if !event.isARepeat { spaceStart = event.timestamp }
+        return true
+    }
+
+    @objc func toggleDebug() {
+        guard allowDebug, isInteractive else { return }
+        if let debug {
+            debug.removeFromSuperview()
+            self.debug = nil
+            guides.isHidden = true
+            guides.reset()
+            return
+        }
+        let height = min(550, max(210,bounds.height-110))
+        let view = AirDebugView(frame: CGRect(x: max(0,bounds.width-370),y: max(4,bounds.height-height-82),
+                                               width: min(350,bounds.width),height: height),
+                                tuning: gesture.tuning,layers: layers,
+                                changed: { [weak self] tuning in
+            guard let self else { return }
+            self.breakStroke()
+            self.gesture.tuning = tuning
+            if self.phase == .guide { self.guideCard() }
+            if self.phase == .capturing { self.canvas?.configureStroke(tuning) }
+        }, visibility: { [weak self] options in
+            guard let self else { return }
+            let cameraChanged = self.layers.camera != options.camera
+            self.layers = options
+            self.guides.options = options
+            self.guides.reset()
+            if cameraChanged { self.capture?.showPreview(options.camera) }
+            if !options.camera { self.backdrop.clear(); self.canvas?.alphaValue = 1 }
+        }, close: { [weak self] in self?.toggleDebug() })
         addSubview(view)
         debug = view
-        capture?.showPreview(true)
+        guides.isHidden = false
+        guides.options = layers
     }
 #endif
 }

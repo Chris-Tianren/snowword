@@ -10,7 +10,9 @@ enum SnowfieldStrokeSample {
 
 struct SnowfieldBrush {
     private static let radius = 15.0
-    private static let spacing = 2.3
+    var spacing = 2.3
+    var interpolate = true
+    var minMove = 0.0
     let extent: CGSize
     let width: Int
     let height: Int
@@ -21,7 +23,7 @@ struct SnowfieldBrush {
     private var strokeIDs: [UInt32]
     private var strokeID: UInt32 = 0
     private var previous: CGPoint?
-    private var distanceToDab = Self.spacing
+    private var distanceToDab = 2.3
 
     init(extent: CGSize) {
         self.extent = extent
@@ -37,34 +39,40 @@ struct SnowfieldBrush {
         dirtyRegion = CGRect(x: 0, y: 0, width: width, height: height)
     }
 
-    mutating func receive(_ sample: SnowfieldStrokeSample) {
+    @discardableResult
+    mutating func receive(_ sample: SnowfieldStrokeSample) -> Bool {
         switch sample {
         case .began(let position):
-            guard let point = point(for: position) else { previous = nil; return }
+            guard let point = point(for: position) else { previous = nil; return false }
             strokeID &+= 1
             if strokeID == 0 {
                 strokeIDs = .init(repeating: 0, count: width * height)
                 strokeID = 1
             }
             previous = point
-            distanceToDab = Self.spacing
+            distanceToDab = spacing
             dab(at: point)
+            return true
         case .moved(let position):
-            if let point = point(for: position) { trace(to: point) }
+            return point(for: position).map { trace(to: $0) } ?? false
         case .ended(let position):
             if let position, let point = point(for: position), previous != nil {
                 trace(to: point)
                 dab(at: point)
+                previous = nil
+                return true
             }
             previous = nil
+            return false
         }
     }
 
     /// Brush a soft swath into the existing relief, weighted by distance travelled.
-    mutating func erase(from start: CGPoint, to end: CGPoint) {
-        guard let a = point(for: start), let b = point(for: end) else { return }
+    @discardableResult
+    mutating func erase(from start: CGPoint, to end: CGPoint) -> Bool {
+        guard let a = point(for: start), let b = point(for: end) else { return false }
         let length = hypot(b.x-a.x, b.y-a.y)
-        guard length > 0.1 else { return }
+        guard length > 0.1 else { return false }
         let count = max(1, Int(ceil(length / 8)))
         let strength = Float(1 - exp(-length / Double(count) / 18))
         let radius = 40.0
@@ -85,6 +93,7 @@ struct SnowfieldBrush {
             }
             dirtyRegion = dirtyRegion.union(CGRect(x: left,y: top,width: right-left+1,height: bottom-top+1))
         }
+        return true
     }
 
     mutating func clear() {
@@ -104,19 +113,27 @@ struct SnowfieldBrush {
                        y: min(1, max(0, position.y)) * extent.height)
     }
 
-    private mutating func trace(to end: CGPoint) {
-        guard let start = previous else { return }
+    @discardableResult
+    private mutating func trace(to end: CGPoint) -> Bool {
+        guard let start = previous else { return false }
         let dx = end.x - start.x
         let dy = end.y - start.y
         let length = hypot(dx, dy)
-        guard length > 0 else { return }
+        guard length > 0, length >= minMove else { return false }
+        if !interpolate {
+            dab(at: end)
+            previous = end
+            return true
+        }
+        let sampled = distanceToDab <= length
         while distanceToDab <= length {
             let t = distanceToDab / length
             dab(at: CGPoint(x: start.x + dx * t, y: start.y + dy * t))
-            distanceToDab += Self.spacing
+            distanceToDab += spacing
         }
         distanceToDab -= length
         previous = end
+        return sampled
     }
 
     private mutating func dab(at point: CGPoint) {

@@ -9,6 +9,14 @@ final class SnowfieldCanvas: MTKView, MTKViewDelegate {
             window?.invalidateCursorRects(for: self)
         }
     }
+    private(set) var lastSubmitTime: Double?
+    private(set) var sampleToSubmitMS: Double?
+    var pendingCaptureTime: Double?
+    func configureStroke(_ tuning: AirTuning) {
+        brush.spacing = tuning.spacing
+        brush.interpolate = tuning.interpolate
+        brush.minMove = tuning.minMove
+    }
     private(set) var renderedFrames = 0
     private let material: SnowfieldMaterial
     private let relief: MTLTexture
@@ -76,20 +84,21 @@ final class SnowfieldCanvas: MTKView, MTKViewDelegate {
         return CGPoint(x: point.x / bounds.width, y: point.y / bounds.height)
     }
 
-    func receive(_ sample: SnowfieldStrokeSample) {
-        guard acceptsStrokes else { return }
-        brush.receive(sample)
+    func receive(_ sample: SnowfieldStrokeSample, captured: Double? = nil) {
+        guard acceptsStrokes, brush.receive(sample) else { return }
+        pendingCaptureTime = captured
         needsDisplay = true
     }
 
-    func erase(from start: CGPoint, to end: CGPoint) {
-        guard acceptsStrokes else { return }
-        brush.erase(from: start, to: end)
+    func erase(from start: CGPoint, to end: CGPoint, captured: Double? = nil) {
+        guard acceptsStrokes, brush.erase(from: start, to: end) else { return }
+        pendingCaptureTime = captured
         needsDisplay = true
     }
 
     func smoothSnow() {
         guard acceptsStrokes else { return }
+        pendingCaptureTime = nil
         brush.clear()
         needsDisplay = true
     }
@@ -130,6 +139,10 @@ final class SnowfieldCanvas: MTKView, MTKViewDelegate {
         }
         buffer.present(drawable)
         buffer.commit()
+        let submitted = ProcessInfo.processInfo.systemUptime
+        lastSubmitTime = submitted
+        sampleToSubmitMS = pendingCaptureTime.map { (submitted-$0)*1000 }
+        pendingCaptureTime = nil
         renderedFrames &+= 1
     }
 

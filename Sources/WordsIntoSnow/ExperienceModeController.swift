@@ -134,6 +134,8 @@ final class SnowfieldWindow: NSWindow {
         field.alphaValue = 0
         root.addSubview(field)
         canvas.autoresizingMask = [.width, .height]
+        air.backdrop.frame = bounds
+        field.addSubview(air.backdrop)
         field.addSubview(canvas)
 
         let top = screen.safeAreaInsets.top + 22
@@ -182,8 +184,22 @@ final class SnowfieldWindow: NSWindow {
         smooth.isEnabled = enabled
     }
 
+#if DEBUG
+    override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+        let success = super.makeFirstResponder(responder)
+        if success, firstResponder is NSText { air.releaseSpace() }
+        return success
+    }
+#endif
+
+    override func resignKey() {
+        air.breakStroke()
+        super.resignKey()
+    }
+
     override func sendEvent(_ event: NSEvent) {
 #if DEBUG
+        if air.handleSpace(event) { return }
         if event.type == .keyDown, event.charactersIgnoringModifiers?.lowercased() == "g",
            event.modifierFlags.intersection(.deviceIndependentFlagsMask).isSuperset(of: [.command,.shift]) {
             air.toggleDebug()

@@ -8,14 +8,41 @@ struct AirFrame {
     let size: CGSize
     let time: Double
     let preview: CGImage?
+    var samplePTS: Double?
+    var captureHostTime: Double?
+    var analysisFinished: Double?
+    var metrics = AirCaptureMetrics()
+}
+
+struct AirCaptureMetrics {
+    var cameraFPS: Double?
+    var visionFPS: Double?
+    var inferenceMS: Double?
+    var previewMS: Double?
+    var systemDrops = 0
+    var replaced = 0
+    var pending = 0
+}
+
+struct AirRate {
+    private var start: Double?
+    private var count = 0
+    private(set) var fps: Double?
+    mutating func tick(_ time: Double) {
+        guard let start else { self.start = time; return }
+        count += 1
+        if time-start >= 1 {
+            fps = Double(count)/(time-start)
+            self.start = time
+            count = 0
+        }
+    }
 }
 
 protocol AirVideoSource: AnyObject {
     func start()
     func stop()
-#if DEBUG
     func showPreview(_ enabled: Bool)
-#endif
 }
 
 struct AirCameraAccess {
@@ -39,17 +66,19 @@ final class AirCapture: NSObject, AirVideoSource, AVCaptureVideoDataOutputSample
     private let session = AVCaptureSession()
     private let output = AVCaptureVideoDataOutput()
     private let request = VNDetectHumanHandPoseRequest()
-    private let delivery = DispatchSemaphore(value: 1)
+    private let captureQueue = DispatchQueue(label: "SnowWord.camera.frames", qos: .userInitiated)
+    // Owned by captureQueue. At most one frame in Vision/main delivery and one replaceable frame.
+    private var busy = false
+    private var latest: CMSampleBuffer?
+    private var cameraRate = AirRate()
+    private var visionRate = AirRate()
+    private var metrics = AirCaptureMetrics()
     private let lock = NSLock()
     private var cancelled = false
     private var observers: [NSObjectProtocol] = []
-    private var lastFrame = -Double.infinity
-#if DEBUG
-    private var previewEnabled = false
+    private var previewEnabled = true
     private lazy var context = CIContext(options: [.cacheIntermediates: false])
-    private var lastPreview = -Double.infinity
     func showPreview(_ enabled: Bool) { visionQueue.async { self.previewEnabled = enabled } }
-#endif
     let frame: (AirFrame) -> Void
     let failed: () -> Void
 
@@ -88,7 +117,7 @@ final class AirCapture: NSObject, AirVideoSource, AVCaptureVideoDataOutputSample
                 connection.automaticallyAdjustsVideoMirroring = false
                 connection.isVideoMirrored = false
             }
-            self.output.setSampleBufferDelegate(self, queue: self.visionQueue)
+            self.output.setSampleBufferDelegate(self, queue: self.captureQueue)
             self.session.commitConfiguration()
             let center = NotificationCenter.default
             for name in [AVCaptureSession.runtimeErrorNotification, AVCaptureSession.wasInterruptedNotification] {
@@ -126,14 +155,67 @@ final class AirCapture: NSObject, AirVideoSource, AVCaptureVideoDataOutputSample
     }
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer, from connection: AVCaptureConnection) {
-        let now = ProcessInfo.processInfo.systemUptime
-        guard active, now-lastFrame >= 1/32, let buffer = CMSampleBufferGetImageBuffer(sample),
-              delivery.wait(timeout: .now()) == .success else { return }
-        lastFrame = now
+        guard active else { return }
+        cameraRate.tick(sample.presentationTimeStamp.seconds)
+        if busy {
+            if latest != nil { metrics.replaced += 1 }
+            latest = sample
+        } else { schedule(sample) }
+    }
+
+    func captureOutput(_ output: AVCaptureOutput, didDrop sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        cameraRate.tick(sampleBuffer.presentationTimeStamp.seconds)
+        metrics.systemDrops += 1
+    }
+
+    private func schedule(_ sample: CMSampleBuffer) {
+        busy = true
+        let captured = session.synchronizationClock.map {
+            CMSyncConvertTime(sample.presentationTimeStamp, from: $0, to: CMClockGetHostTimeClock()).seconds
+        }.flatMap { $0.isFinite ? $0 : nil }
+        let sampleTime = captured ?? ProcessInfo.processInfo.systemUptime
+        visionQueue.async {
+            guard self.active, var result = self.analyze(sample, time: sampleTime) else {
+                self.captureQueue.async { self.advance() }
+                return
+            }
+            result.captureHostTime = captured
+            let analyzed = result
+            self.captureQueue.async {
+                self.visionRate.tick(ProcessInfo.processInfo.systemUptime)
+                self.metrics.visionFPS = self.visionRate.fps
+                self.metrics.cameraFPS = self.cameraRate.fps
+                self.metrics.pending = self.latest == nil ? 0 : 1
+                self.metrics.inferenceMS = analyzed.metrics.inferenceMS
+                self.metrics.previewMS = analyzed.metrics.previewMS
+                var measured = analyzed
+                measured.metrics = self.metrics
+                let delivery = measured
+                DispatchQueue.main.async {
+                    if self.active { self.frame(delivery) }
+                    self.captureQueue.async { self.advance() }
+                }
+            }
+        }
+    }
+
+    private func advance() {
+        busy = false
+        let next = latest
+        latest = nil
+        if active, let next { schedule(next) }
+    }
+
+    private func analyze(_ sample: CMSampleBuffer, time: Double) -> AirFrame? {
+        guard let buffer = CMSampleBufferGetImageBuffer(sample) else { return nil }
         let size = CGSize(width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer))
         var hands: [AirHand] = []
+        let inferenceMS: Double
         do {
-            try VNImageRequestHandler(cvPixelBuffer: buffer, orientation: .up).perform([request])
+            let handler = VNImageRequestHandler(cvPixelBuffer: buffer, orientation: .up)
+            let start = ProcessInfo.processInfo.systemUptime
+            try handler.perform([request])
+            inferenceMS = (ProcessInfo.processInfo.systemUptime-start)*1000
             for observation in request.results ?? [] {
                 let joints = try observation.recognizedPoints(.all).mapValues {
                     AirLandmark(position: $0.location, confidence: $0.confidence)
@@ -141,22 +223,22 @@ final class AirCapture: NSObject, AirVideoSource, AVCaptureVideoDataOutputSample
                 hands.append(AirHand(joints: joints, chirality: observation.chirality))
             }
         } catch {
-            delivery.signal()
             fail()
-            return
+            return nil
         }
+        let previewStart = ProcessInfo.processInfo.systemUptime
         var image: CGImage?
-#if DEBUG
-        if previewEnabled, now-lastPreview > 0.09 {
-            let source = CIImage(cvPixelBuffer: buffer).transformed(by: .init(scaleX: 0.5, y: 0.5))
+        if previewEnabled {
+            let source = CIImage(cvPixelBuffer: buffer)
             image = context.createCGImage(source, from: source.extent)
-            lastPreview = now
         }
-#endif
-        let result = AirFrame(hands: hands, size: size, time: now, preview: image)
-        DispatchQueue.main.async {
-            defer { self.delivery.signal() }
-            if self.active { self.frame(result) }
-        }
+        var result = AirFrame(hands: hands, size: size, time: time, preview: image)
+        let finished = ProcessInfo.processInfo.systemUptime
+        let pts = sample.presentationTimeStamp.seconds
+        result.samplePTS = pts.isFinite ? pts : nil
+        result.analysisFinished = finished
+        result.metrics.previewMS = (finished-previewStart)*1000
+        result.metrics.inferenceMS = inferenceMS
+        return result
     }
 }
