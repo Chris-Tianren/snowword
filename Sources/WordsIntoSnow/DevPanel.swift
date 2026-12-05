@@ -3,7 +3,7 @@ import AppKit
 
 final class DevPanel: NSPanel {
     enum Action: Int {
-        case reset, introduction, example, fillShelf, snowfall, narrowDock
+        case reset, introduction, example, fillShelf, snowfall, narrowDock, snowfield
     }
 
     var onAction: ((Action) -> Void)?
@@ -14,7 +14,7 @@ final class DevPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 
     init() {
-        super.init(contentRect: CGRect(x: 0, y: 0, width: 326, height: 150),
+        super.init(contentRect: CGRect(x: 0, y: 0, width: 326, height: 190),
                    styleMask: [.titled, .closable, .utilityWindow, .nonactivatingPanel],
                    backing: .buffered, defer: false)
         title = "SnowWord · Test Panel"
@@ -47,7 +47,7 @@ final class DevPanel: NSPanel {
         let divider = NSBox()
         divider.boxType = .separator
 
-        let stack = NSStackView(views: [setup, actions, divider, options])
+        let stack = NSStackView(views: [button(SnowfieldCopy.enter, action: .snowfield), setup, actions, divider, options])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 12

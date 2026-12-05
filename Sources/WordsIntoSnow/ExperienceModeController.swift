@@ -1,0 +1,187 @@
+import AppKit
+import QuartzCore
+
+final class ExperienceModeController {
+    enum State { case desktop, entering, snowfield, exiting }
+
+    private(set) var state: State = .desktop
+    var isDesktop: Bool { state == .desktop }
+    var presentationFrame: CGRect? { window?.frame }
+    var onSuspendDesktop: (() -> Void)?
+    var onRestoreDesktop: ((_ restoreFocus: Bool) -> Void)?
+
+    private var material: SnowfieldMaterial?
+    private var window: SnowfieldWindow?
+    private var exitRequested = false
+
+    func enter(on screen: NSScreen) throws {
+        guard isDesktop else { return }
+        let material = try self.material ?? SnowfieldMaterial()
+        self.material = material
+        let window = try SnowfieldWindow(screen: screen, material: material)
+        self.window = window
+        window.onExit = { [weak self] in self?.exit() }
+        state = .entering
+        onSuspendDesktop?()
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+
+        animate(duration: 0.24, changes: {
+            window.animator().alphaValue = 1
+        }, completion: { [weak self, weak window] in
+            guard let self, let window, self.window === window, self.state == .entering else { return }
+            self.animate(duration: 0.28, changes: {
+                window.field.animator().alphaValue = 1
+            }, completion: { [weak self, weak window] in
+                guard let self, let window, self.window === window, self.state == .entering else { return }
+                self.state = .snowfield
+                if self.exitRequested { self.exit() }
+                else { window.setInteractive(true) }
+            })
+        })
+    }
+
+    func exit() {
+        if state == .entering {
+            exitRequested = true
+            return
+        }
+        guard state == .snowfield, let window else { return }
+        state = .exiting
+        window.setInteractive(false)
+        animate(duration: 0.22, changes: {
+            window.field.animator().alphaValue = 0
+        }, completion: { [weak self, weak window] in
+            guard let self, let window, self.window === window else { return }
+            self.animate(duration: 0.24, changes: {
+                window.animator().alphaValue = 0
+            }, completion: { [weak self, weak window] in
+                guard let self, let window, self.window === window else { return }
+                self.dismiss(restoreFocus: NSApp.isActive)
+            })
+        })
+    }
+
+    /// Used when switching away, locking the screen, or removing the display mid-transition.
+    func dismiss(restoreFocus: Bool = false) {
+        guard let window else { return }
+        self.window = nil
+        exitRequested = false
+        window.canvas.tearDown()
+        window.orderOut(nil)
+        window.close()
+        state = .desktop
+        onRestoreDesktop?(restoreFocus)
+    }
+
+    private func animate(duration: TimeInterval, changes: () -> Void, completion: @escaping () -> Void) {
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : duration
+            context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            changes()
+        } completionHandler: {
+            completion()
+        }
+    }
+}
+
+enum SnowfieldCopy {
+    private static let chinese = Locale.preferredLanguages.first?.hasPrefix("zh") == true
+    static let enter = chinese ? "进入雪原" : "Enter Snowfield"
+    static let back = chinese ? "返回桌面" : "Return to Desktop"
+    static let smooth = chinese ? "抚平雪地" : "Smooth Snow"
+    static let unavailable = chinese ? "暂时无法打开雪原" : "Snowfield is unavailable"
+}
+
+final class SnowfieldWindow: NSWindow {
+    let canvas: SnowfieldCanvas
+    let field: NSView
+    private let back = NSButton(title: SnowfieldCopy.back, target: nil, action: nil)
+    private let smooth = NSButton(title: SnowfieldCopy.smooth, target: nil, action: nil)
+    var onExit: (() -> Void)?
+
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+
+    init(screen: NSScreen, material: SnowfieldMaterial) throws {
+        let bounds = CGRect(origin: .zero, size: screen.frame.size)
+        canvas = try SnowfieldCanvas(frame: bounds, material: material)
+        field = NSView(frame: bounds)
+        super.init(contentRect: screen.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        setFrame(screen.frame, display: false)
+        isReleasedWhenClosed = false
+        hidesOnDeactivate = true
+        acceptsMouseMovedEvents = true
+        hasShadow = false
+        level = .popUpMenu
+        collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .ignoresCycle]
+        appearance = NSAppearance(named: .aqua)
+        backgroundColor = NSColor(srgbRed: 0.929, green: 0.95, blue: 0.97, alpha: 1)
+        alphaValue = 0
+        title = "Snowfield"
+
+        let root = NSView(frame: bounds)
+        root.wantsLayer = true
+        contentView = root
+        field.wantsLayer = true
+        field.autoresizingMask = [.width, .height]
+        field.alphaValue = 0
+        root.addSubview(field)
+        canvas.autoresizingMask = [.width, .height]
+        field.addSubview(canvas)
+
+        let top = screen.safeAreaInsets.top + 22
+        let backGlass = addControl(back, symbol: "arrow.left", action: #selector(leaveSnowfield))
+        let smoothGlass = addControl(smooth, symbol: "wind", action: #selector(smoothSnow))
+        NSLayoutConstraint.activate([
+            backGlass.leadingAnchor.constraint(equalTo: field.leadingAnchor, constant: 24),
+            backGlass.topAnchor.constraint(equalTo: field.topAnchor, constant: top),
+            smoothGlass.trailingAnchor.constraint(equalTo: field.trailingAnchor, constant: -24),
+            smoothGlass.topAnchor.constraint(equalTo: field.topAnchor, constant: top)
+        ])
+        setInteractive(false)
+    }
+
+    private func addControl(_ button: NSButton, symbol: String, action: Selector) -> FrostedCapsule {
+        let glass = FrostedCapsule()
+        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        button.image = image?.withSymbolConfiguration(.init(pointSize: 12, weight: .medium))
+        button.imagePosition = .imageLeading
+        button.imageHugsTitle = true
+        button.font = .systemFont(ofSize: 13, weight: .medium)
+        button.contentTintColor = NSColor(srgbRed: 0.23, green: 0.32, blue: 0.41, alpha: 1)
+        button.isBordered = false
+        button.target = self
+        button.action = action
+        glass.translatesAutoresizingMaskIntoConstraints = false
+        button.translatesAutoresizingMaskIntoConstraints = false
+        field.addSubview(glass)
+        glass.addSubview(button)
+        NSLayoutConstraint.activate([
+            glass.heightAnchor.constraint(equalToConstant: 36),
+            button.leadingAnchor.constraint(equalTo: glass.leadingAnchor),
+            button.trailingAnchor.constraint(equalTo: glass.trailingAnchor),
+            button.topAnchor.constraint(equalTo: glass.topAnchor),
+            button.bottomAnchor.constraint(equalTo: glass.bottomAnchor),
+            glass.widthAnchor.constraint(equalToConstant: button.intrinsicContentSize.width + 28)
+        ])
+        return glass
+    }
+
+    func setInteractive(_ enabled: Bool) {
+        canvas.acceptsStrokes = enabled
+        back.isEnabled = enabled
+        smooth.isEnabled = enabled
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, event.keyCode == 53 {
+            onExit?()
+            return
+        }
+        super.sendEvent(event)
+    }
+
+    @objc private func leaveSnowfield() { onExit?() }
+    @objc private func smoothSnow() { canvas.smoothSnow() }
+}

@@ -15,10 +15,12 @@ esac
 swift build --configuration "$configuration"
 binary_dir="$(swift build --configuration "$configuration" --show-bin-path)"
 mkdir -p dist
-destination="$PWD/dist/SnowWord.app"
+bundle_name=SnowWord
+if [[ "$configuration" == debug ]]; then bundle_name="SnowWord Dev"; fi
+destination="$PWD/dist/$bundle_name.app"
 staging="$(mktemp -d "$PWD/dist/.build-app.XXXXXX")"
 trap 'rm -rf "$staging"' EXIT
-app="$staging/SnowWord.app"
+app="$staging/$bundle_name.app"
 resources="$app/Contents/Resources"
 
 mkdir -p "$app/Contents/MacOS" "$resources/Fonts"
@@ -45,6 +47,13 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
+
+if [[ "$configuration" == debug ]]; then
+  /usr/bin/plutil -replace CFBundleIdentifier -string app.wordsintosnow.desktop.dev "$app/Contents/Info.plist"
+  /usr/bin/plutil -replace CFBundleName -string "$bundle_name" "$app/Contents/Info.plist"
+  /usr/bin/plutil -replace CFBundleDisplayName -string "$bundle_name" "$app/Contents/Info.plist"
+  /usr/bin/plutil -insert SnowWordDevMode -bool true "$app/Contents/Info.plist"
+fi
 
 support_url="${SNOWWORD_SUPPORT_URL-https://ko-fi.com/tianrenzhang}"
 if [[ -n "$support_url" ]]; then
