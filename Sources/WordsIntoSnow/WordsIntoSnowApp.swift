@@ -110,9 +110,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         inspectDock()
     }
 
+    func applicationDidBecomeActive(_ notification: Notification) { experience.becameActive() }
+
     func applicationDidResignActive(_ notification: Notification) {
         if experience.isDesktop { input.applicationLostFocus() }
-        else { experience.dismiss() }
+        else if !experience.awaitingCameraPermission { experience.dismiss() }
     }
 
     private func buildMenu() {
@@ -242,7 +244,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         guard experience.isDesktop else { experience.exit(); return }
         guard canEnterSnowfield, let screen = overlay?.screen ?? NSScreen.main else { return }
         do {
+#if DEBUG
+            try experience.enter(on: screen, devMode: devMode)
+#else
             try experience.enter(on: screen)
+#endif
         } catch {
             NSLog("Snowfield setup failed: %@", String(describing: error))
             let alert = NSAlert()

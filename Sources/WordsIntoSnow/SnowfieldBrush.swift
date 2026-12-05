@@ -60,6 +60,33 @@ struct SnowfieldBrush {
         }
     }
 
+    /// Brush a soft swath into the existing relief, weighted by distance travelled.
+    mutating func erase(from start: CGPoint, to end: CGPoint) {
+        guard let a = point(for: start), let b = point(for: end) else { return }
+        let length = hypot(b.x-a.x, b.y-a.y)
+        guard length > 0.1 else { return }
+        let count = max(1, Int(ceil(length / 8)))
+        let strength = Float(1 - exp(-length / Double(count) / 18))
+        let radius = 40.0
+        let sx = Double(width) / extent.width, sy = Double(height) / extent.height
+        for step in 0..<count {
+            let t = (Double(step) + 0.5) / Double(count)
+            let x = a.x + (b.x-a.x)*t, y = a.y + (b.y-a.y)*t
+            let left = max(0, Int((x-radius)*sx)), right = min(width-1, Int((x+radius)*sx))
+            let top = max(0, Int((y-radius)*sy)), bottom = min(height-1, Int((y+radius)*sy))
+            for row in top...bottom {
+                let dy = ((Double(row)+0.5)/sy-y)/radius
+                for col in left...right {
+                    let dx = ((Double(col)+0.5)/sx-x)/radius
+                    let weight = Float(max(0, 1-dx*dx-dy*dy))
+                    let i = row*width+col
+                    heights[i] = Float16(Float(heights[i]) * (1-strength*weight*weight))
+                }
+            }
+            dirtyRegion = dirtyRegion.union(CGRect(x: left,y: top,width: right-left+1,height: bottom-top+1))
+        }
+    }
+
     mutating func clear() {
         previous = nil
         heights = .init(repeating: 0, count: width * height)

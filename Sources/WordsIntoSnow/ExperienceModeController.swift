@@ -14,11 +14,14 @@ final class ExperienceModeController {
     private var window: SnowfieldWindow?
     private var exitRequested = false
 
-    func enter(on screen: NSScreen) throws {
+    var awaitingCameraPermission: Bool { window?.air.awaitingPermission == true }
+    func becameActive() { window?.air.becameActive() }
+
+    func enter(on screen: NSScreen, devMode: Bool = false) throws {
         guard isDesktop else { return }
         let material = try self.material ?? SnowfieldMaterial()
         self.material = material
-        let window = try SnowfieldWindow(screen: screen, material: material)
+        let window = try SnowfieldWindow(screen: screen, material: material, devMode: devMode)
         self.window = window
         window.onExit = { [weak self] in self?.exit() }
         state = .entering
@@ -67,6 +70,7 @@ final class ExperienceModeController {
         guard let window else { return }
         self.window = nil
         exitRequested = false
+        window.setInteractive(false)
         window.canvas.tearDown()
         window.orderOut(nil)
         window.close()
@@ -95,6 +99,7 @@ enum SnowfieldCopy {
 
 final class SnowfieldWindow: NSWindow {
     let canvas: SnowfieldCanvas
+    let air: AirInputView
     let field: NSView
     private let back = NSButton(title: SnowfieldCopy.back, target: nil, action: nil)
     private let smooth = NSButton(title: SnowfieldCopy.smooth, target: nil, action: nil)
@@ -103,9 +108,10 @@ final class SnowfieldWindow: NSWindow {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
 
-    init(screen: NSScreen, material: SnowfieldMaterial) throws {
+    init(screen: NSScreen, material: SnowfieldMaterial, devMode: Bool = false) throws {
         let bounds = CGRect(origin: .zero, size: screen.frame.size)
         canvas = try SnowfieldCanvas(frame: bounds, material: material)
+        air = AirInputView(canvas: canvas, top: screen.safeAreaInsets.top + 22, devMode: devMode)
         field = NSView(frame: bounds)
         super.init(contentRect: screen.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         setFrame(screen.frame, display: false)
@@ -139,6 +145,7 @@ final class SnowfieldWindow: NSWindow {
             smoothGlass.trailingAnchor.constraint(equalTo: field.trailingAnchor, constant: -24),
             smoothGlass.topAnchor.constraint(equalTo: field.topAnchor, constant: top)
         ])
+        field.addSubview(air)
         setInteractive(false)
     }
 
@@ -169,12 +176,20 @@ final class SnowfieldWindow: NSWindow {
     }
 
     func setInteractive(_ enabled: Bool) {
+        air.setInteractive(enabled)
         canvas.acceptsStrokes = enabled
         back.isEnabled = enabled
         smooth.isEnabled = enabled
     }
 
     override func sendEvent(_ event: NSEvent) {
+#if DEBUG
+        if event.type == .keyDown, event.charactersIgnoringModifiers?.lowercased() == "g",
+           event.modifierFlags.intersection(.deviceIndependentFlagsMask).isSuperset(of: [.command,.shift]) {
+            air.toggleDebug()
+            return
+        }
+#endif
         if event.type == .keyDown, event.keyCode == 53 {
             onExit?()
             return
@@ -183,5 +198,8 @@ final class SnowfieldWindow: NSWindow {
     }
 
     @objc private func leaveSnowfield() { onExit?() }
-    @objc private func smoothSnow() { canvas.smoothSnow() }
+    @objc private func smoothSnow() {
+        air.breakStroke()
+        canvas.smoothSnow()
+    }
 }

@@ -2,9 +2,17 @@ import AppKit
 import MetalKit
 
 final class SnowfieldCanvas: MTKView, MTKViewDelegate {
+    var mouseDrawing = true {
+        didSet {
+            guard oldValue != mouseDrawing else { return }
+            brush.receive(.ended(nil))
+            window?.invalidateCursorRects(for: self)
+        }
+    }
+    private(set) var renderedFrames = 0
     private let material: SnowfieldMaterial
     private let relief: MTLTexture
-    private var brush: SnowfieldBrush
+    private(set) var brush: SnowfieldBrush
     private var frameInFlight = false
     private var redrawPending = false
     var acceptsStrokes = false {
@@ -49,12 +57,18 @@ final class SnowfieldCanvas: MTKView, MTKViewDelegate {
     override var isFlipped: Bool { true }
 
     override func resetCursorRects() {
-        addCursorRect(bounds, cursor: Self.fingertip)
+        if mouseDrawing { addCursorRect(bounds, cursor: Self.fingertip) }
     }
 
-    override func mouseDown(with event: NSEvent) { receive(.began(position(for: event))) }
-    override func mouseDragged(with event: NSEvent) { receive(.moved(position(for: event))) }
-    override func mouseUp(with event: NSEvent) { receive(.ended(position(for: event))) }
+    override func mouseDown(with event: NSEvent) {
+        if mouseDrawing { receive(.began(position(for: event))) }
+    }
+    override func mouseDragged(with event: NSEvent) {
+        if mouseDrawing { receive(.moved(position(for: event))) }
+    }
+    override func mouseUp(with event: NSEvent) {
+        if mouseDrawing { receive(.ended(position(for: event))) }
+    }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     private func position(for event: NSEvent) -> CGPoint {
@@ -65,6 +79,12 @@ final class SnowfieldCanvas: MTKView, MTKViewDelegate {
     func receive(_ sample: SnowfieldStrokeSample) {
         guard acceptsStrokes else { return }
         brush.receive(sample)
+        needsDisplay = true
+    }
+
+    func erase(from start: CGPoint, to end: CGPoint) {
+        guard acceptsStrokes else { return }
+        brush.erase(from: start, to: end)
         needsDisplay = true
     }
 
@@ -110,6 +130,7 @@ final class SnowfieldCanvas: MTKView, MTKViewDelegate {
         }
         buffer.present(drawable)
         buffer.commit()
+        renderedFrames &+= 1
     }
 
     func tearDown() {
