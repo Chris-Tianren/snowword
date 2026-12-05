@@ -28,6 +28,7 @@ final class AirInputView: NSView {
     private var watchdog: Timer?
     private var lastFrameTime = 0.0
     private var lastHandTime = 0.0
+    private var handInFrame = false
     private var awaitingActivation = false
     private var isInteractive = false
     private let picker = NSSegmentedControl(labels: [airText("Mouse Drawing","鼠标书写"), airText("Air Drawing","空中书写")],
@@ -258,6 +259,7 @@ final class AirInputView: NSView {
         camera.showPreview(layers.camera)
         lastFrameTime = ProcessInfo.processInfo.systemUptime
         lastHandTime = lastFrameTime
+        handInFrame = false
         hint.stringValue = airText("Finding your hand…","正在寻找手部…")
         watchdog = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in self?.checkCapture() }
         camera.start()
@@ -278,7 +280,16 @@ final class AirInputView: NSView {
         if now-lastFrameTime > 4 { unavailable(); return }
         if now-lastFrameTime > gesture.tuning.maxGap { breakStroke() }
         if now-lastHandTime > 1.4, card.isHidden {
-            hint.stringValue = airText("Move one hand into view and keep the fingers visible.","将一只手移入镜头范围，让手指清晰可见。")
+            if now-lastFrameTime > gesture.tuning.maxGap {
+                hint.stringValue = airText("Waiting for a fresh camera frame…","正在等待新的摄像头画面…")
+            } else if !handInFrame {
+                hint.stringValue = airText("Move one hand into view.","将一只手移入镜头范围。")
+            } else if gesture.outsideWritingArea {
+                hint.stringValue = airText("Move your fingertip into the writing area.","将指尖移入书写区域。")
+            } else {
+                hint.stringValue = airText("Keep the writing hand’s fingertip and knuckles visible.",
+                                           "请让书写手的食指尖和指根清晰可见。")
+            }
         }
     }
 
@@ -348,6 +359,7 @@ final class AirInputView: NSView {
             canvas.alphaValue = 1-layers.opacity
         }
         lastFrameTime = now
+        handInFrame = !frame.hands.isEmpty
         let previous = gesture.state
         let previousPosition = gesture.position
         let wasWriting = gesture.writing

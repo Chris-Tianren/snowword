@@ -61,7 +61,8 @@ struct AirGesture {
     private(set) var state = AirState.searching
     private(set) var position: CGPoint?
     private(set) var hand: AirHand?
-    private var wrist: CGPoint?
+    // Match corresponding anatomical points even when the frame clips the wrist.
+    private var anchors: [AirJoint: CGPoint] = [:]
     private var side = VNChirality.unknown
     private var lastSeen = -Double.infinity
     private var previousTip: CGPoint?
@@ -72,6 +73,7 @@ struct AirGesture {
     private var confirmations = 0
     private var sweepVelocity = CGPoint.zero
     private var wasFist = false
+    private(set) var usingEdge = false
 
     private var candidate: [CGPoint] = []
     private(set) var samples: [CGPoint] = []
@@ -82,11 +84,13 @@ struct AirGesture {
     private(set) var intent = AirState.searching
     private var liftSince: Double?
 
+    private(set) var outsideWritingArea = false
     private(set) var lastInterruption: String?
 
     mutating func lose(_ reason: String? = nil) {
+        outsideWritingArea = false
         if let reason { lastInterruption = reason }
-        state = wrist == nil ? .searching : .trackingLost
+        state = anchors.isEmpty ? .searching : .trackingLost
         hand = nil
         mapped = nil
         intent = state
@@ -100,6 +104,7 @@ struct AirGesture {
         previousTip = nil
         previousEdge = nil
         wasFist = false
+        usingEdge = false
         sweepVelocity = .zero
         filter = AirFilter()
         confirmations = 0
@@ -112,23 +117,37 @@ struct AirGesture {
         let aspect = camera.width / max(1, camera.height)
         func metric(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x * aspect, y: p.y) }
         let dt = time - lastSeen
-        let locked = wrist != nil && dt < 0.55
-        let candidates = hands.compactMap { candidate -> (AirHand, CGPoint, Double)? in
-            guard let w = candidate.joints[.wrist], Double(w.confidence) >= tuning.confidence else { return nil }
-            if locked && side != .unknown && candidate.chirality != .unknown && candidate.chirality != side { return nil }
-            let distance = metric(w.position).distance(metric(locked ? wrist! : CGPoint(x: 0.5,y: 0.46)))
-            guard !locked || distance < 0.16 else { return nil }
-            return (candidate, w.position, distance)
-        }.sorted { $0.2 < $1.2 }
-        guard let (selected, anchor, distance) = candidates.first,
-              candidates.count == 1 || candidates[1].2-distance > 0.055 else {
-            lose(hands.isEmpty ? "画面中未检出手" : "手腕置信度或身份匹配不足")
-            return
-        }
         if dt <= 0 {
             lose("样本时间不连续")
             lastSeen = -.infinity
-            wrist = nil
+            anchors.removeAll()
+            return
+        }
+        let locked = !anchors.isEmpty && dt < 0.55
+        let identityKeys: [AirJoint] = [.indexMCP,.middleMCP,.ringMCP,.littleMCP,.wrist]
+        let candidates = hands.compactMap { observation -> (AirHand, [AirJoint: CGPoint], Double)? in
+            var current: [AirJoint: CGPoint] = [:]
+            for key in identityKeys {
+                if let p = observation.joints[key], Double(p.confidence) >= tuning.confidence {
+                    current[key] = metric(p.position)
+                }
+            }
+            guard let center = identityKeys.compactMap({ current[$0] }).first else { return nil }
+            if !locked { return (observation, current, center.distance(metric(CGPoint(x: mapper.region.midX,y: mapper.region.midY)))) }
+            if side != .unknown && observation.chirality != .unknown && observation.chirality != side { return nil }
+            // A clipped or jittery wrist cannot outweigh several matching knuckles.
+            let distances = current.compactMap { key, p in anchors[key].map { p.distance($0) } }.sorted()
+            guard !distances.isEmpty else { return nil }
+            let displacement = distances[distances.count / 2]
+            guard displacement < 0.16 else { return nil }
+            return (observation, current, displacement)
+        }.sorted { $0.2 < $1.2 }
+        guard let (selected, currentAnchors, distance) = candidates.first else {
+            lose(hands.isEmpty ? "画面中未检出手" : "掌指关节不足或与上一只手不匹配")
+            return
+        }
+        guard candidates.count == 1 || candidates[1].2-distance > 0.055 else {
+            lose("两只手位置接近，暂停写入")
             return
         }
         if lastSeen.isFinite && dt > tuning.maxGap { lose("样本间隔超时") }
@@ -139,22 +158,35 @@ struct AirGesture {
         guard let tip = joint(.indexTip), let rawTip = selected.joints[.indexTip]?.position else { lose("食指尖置信度不足"); return }
         let base = joint(.middleMCP) ?? joint(.indexMCP)
         guard let base else { lose("掌部锚点置信度不足"); return }
-        let palm = base.distance(metric(anchor))
-        guard palm > 0.035 else { lose("掌长投影过小"); return }
+        let wrist = joint(.wrist)
+        let indexBase = joint(.indexMCP)
+        let knuckle = joint(.indexPIP)
+        let proximal = indexBase.flatMap { m in knuckle.map { m.distance($0) } }
+        // Palm length is a scale for distances, never a prerequisite for recognizing
+        // a straight index. The proximal phalanx remains visible near the camera edge.
+        let measuredPalm = wrist.map { base.distance($0) } ?? 0
+        let palm = measuredPalm > 0.035 ? measuredPalm : (proximal ?? 0) * 2
+        guard palm > 0.035 else { lose("可见手部尺度不足"); return }
         // Arc-to-chord ratio measures curvature in the camera plane independent of hand rotation.
         func finger(_ m: AirJoint, _ p: AirJoint, _ d: AirJoint, _ t: AirJoint) -> (straight: Double, reach: Double)? {
-            guard let m = joint(m), let p = joint(p), let d = joint(d), let t = joint(t) else { return nil }
-            let arc = m.distance(p) + p.distance(d) + d.distance(t)
+            guard let m = joint(m), let p = joint(p), let t = joint(t) else { return nil }
+            let distalArc = joint(d).map { p.distance($0) + $0.distance(t) } ?? p.distance(t)
+            let arc = m.distance(p) + distalArc
             return (m.distance(t)/max(0.001,arc), m.distance(t)/palm)
         }
         let index = finger(.indexMCP,.indexPIP,.indexDIP,.indexTip)
         let others = [finger(.middleMCP,.middlePIP,.middleDIP,.middleTip),
                       finger(.ringMCP,.ringPIP,.ringDIP,.ringTip),
                       finger(.littleMCP,.littlePIP,.littleDIP,.littleTip)].compactMap { $0 }
-        let folded = others.count >= 2 && others.allSatisfy { $0.straight < 0.83 || $0.reach < tuning.foldedReach }
-        let extended = index.map {
-            $0.straight > tuning.pointingStraightness - (writing ? 0.045 : 0) && $0.reach > (writing ? 0.84 : 0.95)
-        } ?? false
+        let folded = !others.isEmpty && others.allSatisfy { $0.straight < 0.83 || $0.reach < tuning.foldedReach }
+        // Advancing beyond the PIP along the proximal bone distinguishes an
+        // extended finger from one curled back over the palm, at any hand rotation.
+        let extended: Bool
+        if let index, let m = indexBase, let p = knuckle, let proximal, proximal > 0 {
+            let advance = ((tip.x-p.x)*(p.x-m.x) + (tip.y-p.y)*(p.y-m.y)) / (proximal*proximal)
+            extended = index.straight > tuning.pointingStraightness - (writing ? 0.045 : 0)
+                && advance > (writing ? 0.20 : 0.35)
+        } else { extended = false }
         let openPalm = others.count >= 2 && others.allSatisfy { $0.straight >= 0.88 && $0.reach > tuning.foldedReach }
         let thumb = joint(.thumbTip)
         let pointing: Bool
@@ -163,8 +195,8 @@ struct AirGesture {
             guard index != nil else { lose("食指关节置信度不足"); return }
             pointing = extended
         case .openPalm:
-            guard index != nil, others.count >= 2 else { lose("判断张掌所需关节不足"); return }
-            pointing = !openPalm && (writing || (extended && folded))
+            guard index != nil, !others.isEmpty else { lose("判断张掌所需关节不足"); return }
+            pointing = !openPalm && ((writing && others.count >= 2) || (extended && folded))
         case .pinch:
             guard let thumb else { lose("拇指尖置信度不足"); return }
             pointing = tip.distance(thumb)/palm < tuning.pinchDistance * (writing ? 1.25 : 1)
@@ -177,30 +209,43 @@ struct AirGesture {
             if interruptedStroke { return }
         }
         hand = selected
-        wrist = anchor
-        if selected.chirality != .unknown { side = selected.chirality }
+        anchors = currentAnchors
+        if !locked || selected.chirality != .unknown { side = selected.chirality }
         lastSeen = time
         previousTip = tip
         let pinky = joint(.littleMCP)
         let sideWidth = pinky.flatMap { p in joint(.indexMCP).map { $0.distance(p)/palm } }
-        let fist = tuning.scheme != .space && folded && (index?.reach ?? .infinity) < tuning.foldedReach
+        let edge = wrist.flatMap { w in pinky.map { w.blend($0, 0.72) } }
+        let fist = tuning.scheme != .space && !extended && edge != nil && others.count >= 2 && folded && (index?.reach ?? .infinity) < tuning.foldedReach
             && (thumb?.distance(base) ?? .infinity) < palm * 1.15 && (sideWidth ?? .infinity) < tuning.edgeWidth
-        let edge = metric(anchor).blend(pinky ?? base, 0.72)
-        let moving = previousEdge.map { edge.distance($0) / (max(dt,0.005)*palm) } ?? 0
-        if fist, wasFist, let previousEdge {
+        let moving = edge.flatMap { e in previousEdge.map { e.distance($0) / (max(dt,0.005)*palm) } } ?? 0
+        if fist, wasFist, let edge, let previousEdge {
             let interval = max(dt, 0.005)
             let v = CGPoint(x: (edge.x-previousEdge.x)/(interval*palm), y: (edge.y-previousEdge.y)/(interval*palm))
             sweepVelocity = sweepVelocity.blend(v, 1-exp(-interval/0.06))
         } else { sweepVelocity = .zero }
         let threshold = tuning.sweepSpeed * (state == .erasing ? 0.62 : 1)
         let sweeping = fist && moving > threshold && sweepVelocity.distance(.zero) > threshold
-        let useEdge = fist && !(tuning.scheme == .pinch && pointing)
-        if useEdge != wasFist { filter = AirFilter() }
-        wasFist = useEdge
+        let useEdge = sweeping && !(tuning.scheme == .pinch && pointing)
+        if useEdge != usingEdge { filter = AirFilter() }
+        wasFist = fist
+        usingEdge = useEdge
         previousEdge = edge
-        let target: AirState = useEdge && sweeping ? .erasing : pointing && !useEdge ? .drawing : .hovering
-        let raw = useEdge ? CGPoint(x: edge.x/aspect, y: edge.y) : rawTip
-        guard mapper.region.insetBy(dx: -0.04, dy: -0.04).contains(raw) else { lose("控制点超出活动区"); return }
+        let target: AirState
+        let raw: CGPoint
+        if useEdge, let edge {
+            target = .erasing
+            raw = CGPoint(x: edge.x/aspect, y: edge.y)
+        } else {
+            target = pointing && !(fist && tuning.scheme == .openPalm) ? .drawing : .hovering
+            raw = rawTip
+        }
+        guard mapper.region.insetBy(dx: -0.04, dy: -0.04).contains(raw) else {
+            lose("控制点超出活动区")
+            outsideWritingArea = true
+            return
+        }
+        outsideWritingArea = false
         let point = mapper.map(raw)
         mapped = point
         if pending != target || confirmations == 0 {

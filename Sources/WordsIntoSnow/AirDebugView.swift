@@ -261,6 +261,7 @@ final class AirDebugView: NSVisualEffectView {
             "主线程输入处理 " + n((now-received)*1000) + " ms",
             "系统丢帧 " + String(m.systemDrops) + "    最新帧替换 " + String(m.replaced),
             "等待识别 " + String(m.pending) + " / 1（结果交付时）",
+            gesture.tuning.scheme.rawValue + "    控制点 " + (gesture.position == nil ? "—" : gesture.usingEdge ? "拳侧" : "食指"),
             "意图 " + gesture.intent.rawValue + "    状态 " + gesture.state.rawValue,
             "写入 " + (gesture.writing ? "↓" : "↑") + "    最近切换 " + n(gesture.transitionTime.map { $0*1000 }) + " ms",
             "最近中断  " + (gesture.lastInterruption ?? "—"),
