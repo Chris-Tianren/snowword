@@ -220,7 +220,8 @@ final class AirCapture: NSObject, AirVideoSource, AVCaptureVideoDataOutputSample
                 let joints = try observation.recognizedPoints(.all).mapValues {
                     AirLandmark(position: $0.location, confidence: $0.confidence)
                 }
-                hands.append(AirHand(joints: joints, chirality: observation.chirality))
+                hands.append(AirHand(joints: joints, chirality: observation.chirality,
+                                     padContact: AirPinchContact.measure(in: buffer,joints: joints)))
             }
         } catch {
             fail()

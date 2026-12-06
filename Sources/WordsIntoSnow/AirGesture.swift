@@ -12,7 +12,8 @@ struct AirMapper {
             // The detector still sees the whole sensor. Leave room beyond the
             // visible canvas for the knuckles and wrist at the end of a stroke.
             let sensor = CGRect(x: 0,y: 0,width: 1,height: 1)
-            region = tuning.scheme == .pinch ? sensor.insetBy(dx: 0.10,dy: 0.14) : sensor
+            // At the lower corners the wrist extends below and beside the pinch.
+            region = tuning.scheme == .pinch ? CGRect(x: 0.16,y: 0.27,width: 0.68,height: 0.64) : sensor
             return
         }
         let aspect = canvas.width / max(1, canvas.height) * camera.height / max(1, camera.width)
@@ -75,6 +76,7 @@ struct AirLandmark {
 struct AirHand {
     let joints: [AirJoint: AirLandmark]
     let chirality: VNChirality
+    var padContact: AirPinchContact = .uncertain
 }
 
 enum AirState: String { case searching, hovering, drawing, erasing, trackingLost }
@@ -90,6 +92,8 @@ struct AirGesture {
     private var lastSeen = -Double.infinity
     private var recentPalm: (length: Double, time: Double, indexBone: CGFloat?)?
     private var previousTip: CGPoint?
+    private var pausedForTip = false
+    var strokeOpen: Bool { writing || pausedForTip }
     private var previousPalm: CGPoint?
     private var filter = AirFilter()
     private var pending = AirState.hovering
@@ -125,6 +129,7 @@ struct AirGesture {
         begins = false
         writing = false
         position = nil
+        pausedForTip = false
         recentPalm = nil
         previousTip = nil
         previousPalm = nil
@@ -134,6 +139,24 @@ struct AirGesture {
         filter = AirFilter()
         confirmations = 0
         pending = .hovering
+    }
+
+    /// Keep an existing stroke endpoint for at most two missing frames at 30 Hz.
+    /// A confirmed nearby pinch must return before anything else is drawn.
+    private mutating func missingTip(_ reason: String, elapsed: Double) {
+        guard tuning.scheme == .pinch, strokeOpen, elapsed <= min(0.11,tuning.maxGap),
+              let mapped, mapped.x < 0.22 || mapped.x > 0.78 || mapped.y < 0.18 || mapped.y > 0.72 else {
+            lose(reason)
+            return
+        }
+        pausedForTip = true
+        writing = false
+        position = nil
+        hand = nil
+        pinchRatio = nil
+        state = .trackingLost
+        intent = state
+        lastInterruption = reason
     }
 
     mutating func update(_ hands: [AirHand], time: Double, camera: CGSize, mapper: AirMapper, spaceHeld: Bool = false,
@@ -177,7 +200,8 @@ struct AirGesture {
             return (observation, current, displacement)
         }.sorted { $0.2 < $1.2 }
         guard let (selected, currentAnchors, distance) = candidates.first else {
-            lose(hands.isEmpty ? "画面中未检出手" : "掌指关节不足或与上一只手不匹配")
+            if hands.isEmpty { missingTip("画面中未检出手",elapsed: dt) }
+            else { lose("掌指关节不足或与上一只手不匹配") }
             return
         }
         guard candidates.count == 1 || candidates[1].2-distance > 0.055 else {
@@ -189,7 +213,7 @@ struct AirGesture {
             guard let p = selected.joints[j], Double(p.confidence) >= tuning.confidence else { return nil }
             return metric(p.position)
         }
-        guard let tip = joint(.indexTip), let rawTip = selected.joints[.indexTip]?.position else { lose("食指尖置信度不足"); return }
+        guard let tip = joint(.indexTip), let rawTip = selected.joints[.indexTip]?.position else { missingTip("食指尖置信度不足",elapsed: dt); return }
         let base = joint(.middleMCP) ?? joint(.indexMCP) ?? joint(.ringMCP) ?? joint(.littleMCP)
         let wrist = joint(.wrist)
         let indexBase = joint(.indexMCP)
@@ -255,10 +279,32 @@ struct AirGesture {
             guard index != nil, !others.isEmpty else { lose("判断张掌所需关节不足"); return }
             pointing = !openPalm && ((writing && others.count >= 2) || (extended && folded))
         case .pinch:
-            guard let pinchRatio else { lose("拇指尖置信度不足"); return }
-            pointing = pinchRatio <= tuning.pinchDistance * (writing ? 1.08 : 1)
+            guard let pinchRatio else { missingTip("拇指尖置信度不足",elapsed: dt); return }
+            // Axially separated tips can look close while a sliver of air is still visible.
+            // Allow a wider tip offset only for side contact corroborated by camera pixels.
+            var limit = min(0.055,tuning.pinchDistance * 0.55)
+            if selected.padContact == .joined, let dip = joint(.indexDIP), let ip = joint(.thumbIP), let thumb {
+                let tipAxes = ((tip.x-dip.x)*(thumb.x-ip.x) + (tip.y-dip.y)*(thumb.y-ip.y))
+                    / max(0.000001,tip.distance(dip)*thumb.distance(ip))
+                if tipAxes > 0.60 { limit = tuning.pinchDistance }
+            }
+            pointing = selected.padContact != .gap && pinchRatio <= limit * (writing ? 1.06 : 1)
         case .space:
             pointing = spaceHeld
+        }
+        if pausedForTip {
+            // The lock above rules out a different or ambiguous hand. Limit both
+            // elapsed time and travel so reopening after a move starts a new stroke.
+            let nearbyAnchors = currentAnchors.filter { key, p in
+                anchors[key].map { p.distance($0) <= palm*0.40 } ?? false
+            }
+            if pointing, nearbyAnchors.count >= 2, dt <= min(0.11,tuning.maxGap),
+               let previousTip, tip.distance(previousTip) <= palm*0.30 {
+                pausedForTip = false
+                writing = true
+            } else {
+                lose("追踪恢复后重新起笔")
+            }
         }
         if let previousTip, tip.distance(previousTip) > palm * tuning.jump {
             let interruptedStroke = writing && pointing
@@ -338,7 +384,7 @@ struct AirGesture {
                 raw = CGPoint(x: midpoint.x/aspect,y: midpoint.y)
             } else { raw = rawTip }
         }
-        guard usePalm && mapper.fullFrame || mapper.region.insetBy(dx: -0.04, dy: -0.04).contains(raw) else {
+        guard mapper.fullFrame || mapper.region.insetBy(dx: -0.04, dy: -0.04).contains(raw) else {
             lose("控制点超出活动区")
             outsideWritingArea = true
             return

@@ -361,7 +361,7 @@ final class AirInputView: NSView {
 
     func breakStroke() {
         spaceStart = nil
-        if gesture.writing { canvas?.receive(.ended(nil)) }
+        if gesture.strokeOpen { canvas?.receive(.ended(nil)) }
 #if DEBUG
         guides.reset()
 #endif
@@ -402,7 +402,7 @@ final class AirInputView: NSView {
         handInFrame = !frame.hands.isEmpty
         let previous = gesture.state
         let previousPosition = gesture.position
-        let wasWriting = gesture.writing
+        let strokeWasOpen = gesture.strokeOpen
         if now-frame.time >= gesture.tuning.maxGap {
             breakStroke()
         } else {
@@ -413,7 +413,7 @@ final class AirInputView: NSView {
                 plane.evaluate(hand, pose: pose, camera: frame.size,time: sampleTime,tuning: tuning)
             }
             if gesture.position == nil { plane.interrupt() }
-            if wasWriting && !gesture.writing { canvas.receive(.ended(nil)) }
+            if strokeWasOpen && !gesture.strokeOpen { canvas.receive(.ended(nil)) }
             if gesture.state == .trackingLost { spaceStart = nil }
             if gesture.position != nil {
                 lastHandTime = now

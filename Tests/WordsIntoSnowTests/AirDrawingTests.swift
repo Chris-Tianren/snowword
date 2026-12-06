@@ -85,15 +85,15 @@ final class AirDrawingTests: XCTestCase {
                 for (i,p) in g.samples.enumerated() { brush.receive(g.begins && i == 0 ? .began(p) : .moved(p)) }
                 tick += 1
             }
-            for _ in 0..<4 { frame(0.24,0.065,spread: true) }
+            for _ in 0..<4 { frame(0.24,0.035,spread: true) }
             XCTAssertTrue(g.writing)
-            frame(0.26,0.065,spread: false)
+            frame(0.26,0.035,spread: false)
             XCTAssertTrue(g.writing)
             let first = brush.heights
             for i in 0...14 { frame(0.26+0.033*Double(i),0.45,spread: false) }
             XCTAssertFalse(g.writing)
             XCTAssertTrue(brush.heights == first)
-            for _ in 0..<4 { frame(0.73,0.08,spread: false) }
+            for _ in 0..<4 { frame(0.73,0.032,spread: false) }
             XCTAssertTrue(g.writing)
             XCTAssertTrue(brush.heights != first)
             XCTAssertTrue((0..<brush.height).allSatisfy { brush.heights[$0*brush.width+brush.width/2] == 0 })
@@ -108,7 +108,7 @@ final class AirDrawingTests: XCTestCase {
             var gesture = AirGesture()
             for i in 0..<13 {
                 let touching = (4..<8).contains(i)
-                let gap = touching ? 0.084 : 0.108
+                let gap = touching ? 0.032 : 0.063
                 let hand = pinchHand(x: 0.4+Double(i)*0.002,gap: gap,spread: spread)
                 gesture.update([hand],time: Double(i)/30,camera: size,mapper: mapper)
                 if !touching {
@@ -119,11 +119,11 @@ final class AirDrawingTests: XCTestCase {
         }
     }
 
-    func testPinchStaysContinuousWithClippedPalmButStopsOnMissingTip() {
+    func testClippedPalmAndOneMissingTipSampleDoNotSplitEdgeStroke() {
         var g = AirGesture()
         let visible: [AirJoint] = [.indexTip,.indexDIP,.indexPIP,.thumbTip]
         for i in 0..<18 {
-            let hand = pinchHand(x: 0.14-Double(i)*0.001,gap: 0.07,spread: true)
+            let hand = pinchHand(x: 0.14-Double(i)*0.001,gap: 0.03,spread: true)
             var joints = i < 4 ? hand.joints : hand.joints.filter { visible.contains($0.key) }
             if i == 16 { joints.removeValue(forKey: .thumbTip) }
             g.update([AirHand(joints: joints,chirality: hand.chirality)],time: Double(i)/30,camera: size,mapper: mapper)
@@ -131,10 +131,125 @@ final class AirDrawingTests: XCTestCase {
                 XCTAssertTrue(g.writing)
                 XCTAssertFalse(g.begins)
                 XCTAssertEqual(g.samples.count,1)
-            } else if i >= 16 {
+            } else if i == 16 {
                 XCTAssertFalse(g.writing)
                 XCTAssertTrue(g.samples.isEmpty)
+                XCTAssertTrue(g.strokeOpen)
+            } else if i == 17 {
+                XCTAssertTrue(g.writing)
+                XCTAssertFalse(g.begins)
             }
+        }
+    }
+
+    func testReportedSlightOpeningFromLabOverlayEndsActiveStroke() {
+        // Read the labeled skeleton from the 3024 x 1964 Lab screenshot and
+        // undo the mirrored viewport in the build that produced it.
+        let marks: [AirJoint: CGPoint] = [.indexTip: CGPoint(x: 914,y: 973),.indexDIP: CGPoint(x: 1066,y: 890),
+                                          .thumbTip: CGPoint(x: 887,y: 1023),.thumbIP: CGPoint(x: 1007,y: 1287),
+                                          .indexMCP: CGPoint(x: 1357,y: 1055),.middleMCP: CGPoint(x: 1430,y: 968),
+                                          .wrist: CGPoint(x: 1472,y: 1905)]
+        let open = marks.mapValues { p in
+            AirLandmark(position: CGPoint(x: 0.90-p.x*0.80/3024,y: 0.86-p.y*0.72/1964),confidence: 0.9)
+        }
+        let camera = CGSize(width: 1280,height: 720)
+        let mapped = AirMapper(camera: camera,canvas: size,tuning: AirTuning())
+        var g = AirGesture()
+        var closed = open
+        closed[.thumbTip] = closed[.indexTip]
+        for i in 0..<9 {
+            // Assume the most permissive appearance result: geometry alone must lift.
+            g.update([AirHand(joints: i < 4 ? closed : open,chirality: .left,padContact: .joined)],
+                     time: Double(i)/30,camera: camera,mapper: mapped)
+            if i == 3 { XCTAssertTrue(g.writing) }
+            if i >= 4 {
+                XCTAssertEqual(g.pinchRatio ?? 0,0.063,accuracy: 0.004)
+                XCTAssertTrue(g.samples.isEmpty)
+                XCTAssertFalse(g.strokeOpen)
+            }
+        }
+    }
+
+    func testNearContactNeedsBothPadAppearanceAndSideContactGeometry() {
+        // The reported frame has a 6.3%-of-palm gap with the two distal
+        // phalanges pointing across the gap; other three fingers do not gate ink.
+        for (appearance, parallel, expected) in [(AirPinchContact.joined,false,false),
+                                                  (.uncertain,true,false),(.gap,true,false),(.joined,true,true)] {
+            let hand = pinchHand(x: 0.5,gap: 0.063,spread: true)
+            var joints = hand.joints
+            let thumb = joints[.thumbTip]!.position
+            joints[.thumbIP] = AirLandmark(position: CGPoint(x: thumb.x,y: thumb.y+(parallel ? -0.045 : 0.045)),
+                                           confidence: 0.95)
+            var g = AirGesture()
+            for i in 0..<4 {
+                g.update([AirHand(joints: joints,chirality: .left,padContact: appearance)],
+                         time: Double(i)/30,camera: size,mapper: mapper)
+            }
+            XCTAssertEqual(g.writing,expected)
+        }
+    }
+
+    func testPadSamplingDistinguishesGapFromContinuousSurface() throws {
+        let width = 96, height = 80
+        var storage: CVPixelBuffer?
+        XCTAssertEqual(CVPixelBufferCreate(nil,width,height,kCVPixelFormatType_32BGRA,nil,&storage),kCVReturnSuccess)
+        let buffer = try XCTUnwrap(storage)
+        let joints: [AirJoint: AirLandmark] = [.indexTip:(42,30),.thumbTip:(50,30),.indexDIP:(30,30),.thumbIP:(62,30)]
+            .mapValues { x,y in AirLandmark(position: CGPoint(x: (Double(x)+0.5)/Double(width),
+                                                              y: 1-(Double(y)+0.5)/Double(height)),confidence: 1) }
+        for open in [false,true] {
+            CVPixelBufferLockBaseAddress(buffer,[])
+            let bytes = try XCTUnwrap(CVPixelBufferGetBaseAddress(buffer)).assumingMemoryBound(to: UInt8.self)
+            for y in 0..<height {
+                for x in 0..<width {
+                    let pad = (26...34).contains(y) && !(open && (44...48).contains(x))
+                    let offset = y*CVPixelBufferGetBytesPerRow(buffer)+x*4
+                    for k in 0..<3 { bytes[offset+k] = pad ? 90 : 200 }
+                }
+            }
+            CVPixelBufferUnlockBaseAddress(buffer,[])
+            XCTAssertEqual(AirPinchContact.measure(in: buffer,joints: joints),open ? .gap : .joined)
+        }
+    }
+
+    func testBottomRightStrokeFreezesForTwoFramesAndResumesOnce() {
+        var g = AirGesture()
+        for i in 0..<8 {
+            let hand = pinchHand(x: 0.19-Double(i)*0.002,gap: 0.03,spread: true)
+            var joints = hand.joints.mapValues { j in
+                AirLandmark(position: CGPoint(x: j.position.x,y: j.position.y-0.28),confidence: j.confidence)
+            }
+            if i == 4 || i == 5 { joints.removeValue(forKey: .indexTip) }
+            g.update([AirHand(joints: joints,chirality: .left)],time: Double(i)/30,camera: size,mapper: mapper)
+            if i == 3 {
+                XCTAssertGreaterThan(g.mapped!.x,0.95)
+                XCTAssertGreaterThan(g.mapped!.y,0.95)
+                XCTAssertTrue(g.writing)
+            } else if i == 4 || i == 5 {
+                XCTAssertTrue(g.samples.isEmpty)
+                XCTAssertTrue(g.strokeOpen)
+            } else if i >= 6 {
+                XCTAssertTrue(g.writing)
+                XCTAssertFalse(g.begins)
+                XCTAssertEqual(g.samples.count,1)
+            }
+        }
+    }
+
+    func testCornerRecoveryRequiresSameNearbyHandAndFreshContact() {
+        let hand = pinchHand(x: 0.17,gap: 0.03,spread: false)
+        for (next, tick) in [(pinchHand(x: 0.17,gap: 0.063,spread: false),5),
+                             (pinchHand(x: 0.26,gap: 0.03,spread: false),5),
+                             (pinchHand(x: 0.17,gap: 0.03,spread: false,side: .right),5),
+                             (hand,9)] {
+            var g = AirGesture()
+            for i in 0..<4 { g.update([hand],time: Double(i)/30,camera: size,mapper: mapper) }
+            XCTAssertTrue(g.writing)
+            g.update([],time: 4.0/30,camera: size,mapper: mapper)
+            XCTAssertTrue(g.samples.isEmpty)
+            g.update([next],time: Double(tick)/30,camera: size,mapper: mapper)
+            XCTAssertFalse(g.strokeOpen)
+            XCTAssertTrue(g.samples.isEmpty)
         }
     }
 
@@ -192,7 +307,7 @@ final class AirDrawingTests: XCTestCase {
             let footprint = try XCTUnwrap(g.eraserFootprint)
             frame(12,offset: 7*0.015*scale,gap: 1)
             XCTAssertEqual(g.state,.hovering)
-            for i in 13..<19 { frame(i,offset: Double(i-5)*0.015*scale,gap: 0.05) }
+            for i in 13..<19 { frame(i,offset: Double(i-5)*0.015*scale,gap: 0.035) }
             XCTAssertTrue(g.writing)
             XCTAssertNil(g.eraserFootprint)
             return footprint
