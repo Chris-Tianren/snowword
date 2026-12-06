@@ -140,11 +140,12 @@ final class AirGuides: NSView {
         if options.filtered, let filtered {
             let center = canvas(filtered)
             dot(center, .systemTeal, 5)
-            if let palm {
+            for patch in palm?.patches ?? [] {
                 let outline = NSBezierPath(ovalIn: CGRect(x: -1,y: -1,width: 2,height: 2))
-                outline.transform(using: AffineTransform(m11: palm.across.x*bounds.width,m12: -palm.across.y*bounds.height,
-                                                         m21: palm.along.x*bounds.width,m22: -palm.along.y*bounds.height,
-                                                         tX: center.x,tY: center.y))
+                outline.transform(using: AffineTransform(m11: patch.across.x*bounds.width,m12: -patch.across.y*bounds.height,
+                                                         m21: patch.along.x*bounds.width,m22: -patch.along.y*bounds.height,
+                                                         tX: center.x + patch.offset.x*bounds.width,
+                                                         tY: center.y - patch.offset.y*bounds.height))
                 NSColor.systemTeal.withAlphaComponent(0.65).setStroke()
                 outline.lineWidth = 1.5
                 outline.stroke()

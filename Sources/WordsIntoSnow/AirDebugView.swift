@@ -137,7 +137,7 @@ final class AirDebugView: NSVisualEffectView {
             schemes.action = #selector(schemeChanged(_:))
             add(schemes)
         case "Mapping":
-            toggle("整幅镜头映射至全屏", \.fullFrame)
+            toggle("全屏书写（捏合时预留边缘）", \.fullFrame)
             toggle("镜像映射与预览", \.mirror)
             caption("自定义活动区和灵敏度在关闭全屏映射后生效。")
         case "Stroke": toggle("在有效采样之间插值", \.interpolate)

@@ -12,6 +12,13 @@ enum SnowfieldStrokeSample {
 struct SnowfieldPalmFootprint {
     let across: CGPoint
     let along: CGPoint
+    struct Patch {
+        let offset: CGPoint
+        let across: CGPoint
+        let along: CGPoint
+    }
+    var fingers: [Patch] = []
+    var patches: [Patch] { [Patch(offset: .zero,across: across,along: along)] + fingers }
 }
 
 struct SnowfieldBrush {
@@ -76,10 +83,20 @@ struct SnowfieldBrush {
     /// Brush a soft swath into the existing relief, weighted by distance travelled.
     @discardableResult
     mutating func erase(from start: CGPoint, to end: CGPoint, footprint: SnowfieldPalmFootprint) -> Bool {
-        guard let a = point(for: start), let b = point(for: end) else { return false }
+        guard start.x.isFinite, start.y.isFinite, end.x.isFinite, end.y.isFinite else { return false }
+        var changed = false
+        for patch in footprint.patches {
+            let a = CGPoint(x: (start.x+patch.offset.x)*extent.width,y: (start.y+patch.offset.y)*extent.height)
+            let b = CGPoint(x: (end.x+patch.offset.x)*extent.width,y: (end.y+patch.offset.y)*extent.height)
+            if erasePatch(from: a,to: b,patch: patch) { changed = true }
+        }
+        return changed
+    }
+
+    private mutating func erasePatch(from a: CGPoint, to b: CGPoint, patch: SnowfieldPalmFootprint.Patch) -> Bool {
         let travel = hypot(b.x-a.x,b.y-a.y)
-        let u = CGPoint(x: footprint.across.x*extent.width,y: footprint.across.y*extent.height)
-        let v = CGPoint(x: footprint.along.x*extent.width,y: footprint.along.y*extent.height)
+        let u = CGPoint(x: patch.across.x*extent.width,y: patch.across.y*extent.height)
+        let v = CGPoint(x: patch.along.x*extent.width,y: patch.along.y*extent.height)
         let det = u.x*v.y-u.y*v.x
         guard travel > 0.1, det.isFinite, abs(det) > 1 else { return false }
         let rx = hypot(u.x,v.x), ry = hypot(u.y,v.y)
@@ -88,6 +105,7 @@ struct SnowfieldBrush {
         let right = min(width-1,Int(ceil((max(a.x,b.x)+rx)*sx)))
         let top = max(0,Int(floor((min(a.y,b.y)-ry)*sy)))
         let bottom = min(height-1,Int(ceil((max(a.y,b.y)+ry)*sy)))
+        guard left <= right, top <= bottom else { return false }
         // In palm coordinates the swept ellipse is a unit-radius capsule. Visit
         // each affected texel once, even when a quick wave spans many brush widths.
         func local(_ x: Double, _ y: Double) -> CGPoint {

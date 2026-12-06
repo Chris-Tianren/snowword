@@ -65,7 +65,9 @@ final class AirLabTests: XCTestCase {
         let video = try XCTUnwrap(backdrop.layer?.sublayers?.first)
         XCTAssertNotNil(video.contents)
         XCTAssertEqual(video.affineTransform().a,-1)
-        XCTAssertEqual(video.frame,CGRect(origin: .zero,size: size))
+        XCTAssertEqual(video.frame.minX,projection.image.minX,accuracy: 0.001)
+        XCTAssertEqual(video.frame.minY,projection.image.minY,accuracy: 0.001)
+        XCTAssertEqual(video.frame.size,projection.image.size)
         backdrop.clear()
         XCTAssertNil(video.contents)
     }

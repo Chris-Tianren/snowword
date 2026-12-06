@@ -9,7 +9,10 @@ struct AirMapper {
         mirrored = tuning.mirror
         fullFrame = tuning.fullFrame
         if fullFrame {
-            region = CGRect(x: 0,y: 0,width: 1,height: 1)
+            // The detector still sees the whole sensor. Leave room beyond the
+            // visible canvas for the knuckles and wrist at the end of a stroke.
+            let sensor = CGRect(x: 0,y: 0,width: 1,height: 1)
+            region = tuning.scheme == .pinch ? sensor.insetBy(dx: 0.10,dy: 0.14) : sensor
             return
         }
         let aspect = canvas.width / max(1, canvas.height) * camera.height / max(1, camera.width)
@@ -25,9 +28,13 @@ struct AirMapper {
         CGPoint(x: (mirrored ? -vector.x : vector.x)/region.width, y: -vector.y/region.height)
     }
 
+    func project(_ p: CGPoint) -> CGPoint {
+        mapVector(CGPoint(x: p.x - (mirrored ? region.maxX : region.minX),y: p.y-region.maxY))
+    }
+
     func map(_ p: CGPoint) -> CGPoint {
-        CGPoint(x: min(1, max(0, (mirrored ? region.maxX-p.x : p.x-region.minX)/region.width)),
-                y: min(1, max(0, (region.maxY-p.y)/region.height)))
+        let point = project(p)
+        return CGPoint(x: min(1,max(0,point.x)),y: min(1,max(0,point.y)))
     }
 }
 
@@ -81,6 +88,7 @@ struct AirGesture {
     private var anchors: [AirJoint: CGPoint] = [:]
     private var side = VNChirality.unknown
     private var lastSeen = -Double.infinity
+    private var recentPalm: (length: Double, time: Double, indexBone: CGFloat?)?
     private var previousTip: CGPoint?
     private var previousPalm: CGPoint?
     private var filter = AirFilter()
@@ -117,6 +125,7 @@ struct AirGesture {
         begins = false
         writing = false
         position = nil
+        recentPalm = nil
         previousTip = nil
         previousPalm = nil
         eraserFootprint = nil
@@ -141,7 +150,9 @@ struct AirGesture {
             return
         }
         let locked = !anchors.isEmpty && dt < 0.55
-        let identityKeys: [AirJoint] = [.indexMCP,.middleMCP,.ringMCP,.littleMCP,.wrist]
+        let palmKeys: [AirJoint] = [.indexMCP,.middleMCP,.ringMCP,.littleMCP,.wrist]
+        let fingerKeys: [AirJoint] = tuning.scheme == .pinch ? [.indexPIP,.indexDIP,.thumbIP,.thumbMP,.indexTip,.thumbTip] : []
+        let identityKeys = palmKeys + fingerKeys
         let candidates = hands.compactMap { observation -> (AirHand, [AirJoint: CGPoint], Double)? in
             var current: [AirJoint: CGPoint] = [:]
             for key in identityKeys {
@@ -153,8 +164,14 @@ struct AirGesture {
             if !locked { return (observation, current, center.distance(metric(CGPoint(x: mapper.region.midX,y: mapper.region.midY)))) }
             if side != .unknown && observation.chirality != .unknown && observation.chirality != side { return nil }
             // A clipped or jittery wrist cannot outweigh several matching knuckles.
-            let distances = current.compactMap { key, p in anchors[key].map { p.distance($0) } }.sorted()
-            guard !distances.isEmpty else { return nil }
+            func displacements(_ keys: [AirJoint]) -> [Double] {
+                keys.compactMap { key in current[key].flatMap { p in anchors[key].map { p.distance($0) } } }.sorted()
+            }
+            var distances = displacements(palmKeys)
+            if distances.isEmpty {
+                distances = displacements(fingerKeys)
+                guard distances.count >= 2 else { return nil }
+            }
             let displacement = distances[distances.count / 2]
             guard displacement < 0.16 else { return nil }
             return (observation, current, displacement)
@@ -174,16 +191,29 @@ struct AirGesture {
         }
         guard let tip = joint(.indexTip), let rawTip = selected.joints[.indexTip]?.position else { lose("食指尖置信度不足"); return }
         let base = joint(.middleMCP) ?? joint(.indexMCP) ?? joint(.ringMCP) ?? joint(.littleMCP)
-        guard let base else { lose("掌部锚点置信度不足"); return }
         let wrist = joint(.wrist)
         let indexBase = joint(.indexMCP)
         let knuckle = joint(.indexPIP)
         let proximal = indexBase.flatMap { m in knuckle.map { m.distance($0) } }
         // Palm length is a scale for distances, never a prerequisite for recognizing
         // a straight index. The proximal phalanx remains visible near the camera edge.
-        let measuredPalm = wrist.map { base.distance($0) } ?? 0
+        let measuredPalm = wrist.flatMap { w in base.map { w.distance($0) } } ?? 0
         let knuckleWidth = indexBase.flatMap { i in joint(.littleMCP).map { i.distance($0) } }
-        let palm = measuredPalm > 0.035 ? measuredPalm : (knuckleWidth.map { $0 / 0.75 } ?? (proximal ?? 0) * 2)
+        let indexBone = knuckle.flatMap { p in joint(.indexDIP).map { p.distance($0) } }
+        let palm: Double
+        if measuredPalm > 0.035 {
+            palm = measuredPalm
+            recentPalm = (palm,time,indexBone)
+        } else if tuning.scheme == .pinch, locked, let recentPalm, time-recentPalm.time <= 0.22 {
+            palm = recentPalm.length
+        } else if tuning.scheme == .pinch, locked, let recentPalm,
+                  let reference = recentPalm.indexBone, reference > 0.01, let indexBone,
+                  (0.75...1.25).contains(indexBone/reference) {
+            // The same visible phalanx provides scale while the wrist stays clipped.
+            palm = recentPalm.length * indexBone/reference
+        } else {
+            palm = knuckleWidth.map { $0 / 0.75 } ?? (proximal ?? 0) * 2
+        }
         guard palm > 0.035 else { lose("可见手部尺度不足"); return }
         // Arc-to-chord ratio measures curvature in the camera plane independent of hand rotation.
         func finger(_ m: AirJoint, _ p: AirJoint, _ d: AirJoint, _ t: AirJoint) -> (straight: Double, reach: Double)? {
@@ -226,7 +256,7 @@ struct AirGesture {
             pointing = !openPalm && ((writing && others.count >= 2) || (extended && folded))
         case .pinch:
             guard let pinchRatio else { lose("拇指尖置信度不足"); return }
-            pointing = pinchRatio <= tuning.pinchDistance * (writing ? 1.25 : 1)
+            pointing = pinchRatio <= tuning.pinchDistance * (writing ? 1.08 : 1)
         case .space:
             pointing = spaceHeld
         }
@@ -254,7 +284,33 @@ struct AirGesture {
             center = palmCenter
             let across = CGPoint(x: (little.x-indexBase.x)*0.61/aspect,y: (little.y-indexBase.y)*0.61)
             let along = CGPoint(x: (knuckles.x-wrist.x)*0.57/aspect,y: (knuckles.y-wrist.y)*0.57)
-            footprint = SnowfieldPalmFootprint(across: mapper.mapVector(across),along: mapper.mapVector(along))
+            var shape = SnowfieldPalmFootprint(across: mapper.mapVector(across),along: mapper.mapVector(along))
+            let digits: [[AirJoint]] = [[.thumbCMC,.thumbMP,.thumbIP,.thumbTip],
+                                        [.indexMCP,.indexPIP,.indexDIP,.indexTip],
+                                        [.middleMCP,.middlePIP,.middleDIP,.middleTip],
+                                        [.ringMCP,.ringPIP,.ringDIP,.ringTip],
+                                        [.littleMCP,.littlePIP,.littleDIP,.littleTip]]
+            func vector(_ x: Double, _ y: Double) -> CGPoint {
+                mapper.mapVector(CGPoint(x: x/aspect,y: y))
+            }
+            let radius = min(palm * 0.10,indexBase.distance(little) * 0.13)
+            for joints in digits {
+                if let end = joints.last, let tip = joint(end), joint(joints[joints.count-2]) == nil {
+                    shape.fingers.append(.init(offset: vector(tip.x-palmCenter.x,tip.y-palmCenter.y),
+                                               across: vector(radius,0),along: vector(0,radius)))
+                }
+                for (root, end) in zip(joints,joints.dropFirst()) {
+                    guard let a = joint(root), let b = joint(end) else { continue }
+                    let length = a.distance(b)
+                    guard length > 0.001 else { continue }
+                    let dx = (b.x-a.x)/length, dy = (b.y-a.y)/length
+                    let midpoint = a.blend(b,0.5)
+                    let reach = length/2 + radius
+                    shape.fingers.append(.init(offset: vector(midpoint.x-palmCenter.x,midpoint.y-palmCenter.y),
+                                               across: vector(-dy*radius,dx*radius),along: vector(dx*reach,dy*reach)))
+                }
+            }
+            footprint = shape
         }
         let interval = max(dt,0.005)
         let threshold = tuning.sweepSpeed * (state == .erasing ? 0.65 : 1)
@@ -282,13 +338,13 @@ struct AirGesture {
                 raw = CGPoint(x: midpoint.x/aspect,y: midpoint.y)
             } else { raw = rawTip }
         }
-        guard mapper.region.insetBy(dx: -0.04, dy: -0.04).contains(raw) else {
+        guard usePalm && mapper.fullFrame || mapper.region.insetBy(dx: -0.04, dy: -0.04).contains(raw) else {
             lose("控制点超出活动区")
             outsideWritingArea = true
             return
         }
         outsideWritingArea = false
-        let point = mapper.map(raw)
+        let point = usePalm ? mapper.project(raw) : mapper.map(raw)
         mapped = point
         if pending != target || confirmations == 0 {
             pending = target
@@ -299,7 +355,7 @@ struct AirGesture {
         }
         confirmations += 1
         intent = target
-        let filtered = tuning.smoothing ? filter.sample(point, dt: dt, tuning: tuning) : point
+        let filtered = tuning.smoothing && !usePalm ? filter.sample(point, dt: dt, tuning: tuning) : point
         position = filtered
         if target != .drawing {
             // Stop emitting as soon as a lift is suspected. Never bridge the frozen interval.

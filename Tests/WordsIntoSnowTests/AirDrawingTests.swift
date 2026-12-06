@@ -103,6 +103,81 @@ final class AirDrawingTests: XCTestCase {
         }
     }
 
+    func testVisibleGapLiftsImmediatelyWithEitherFingerPose() {
+        for spread in [false,true] {
+            var gesture = AirGesture()
+            for i in 0..<13 {
+                let touching = (4..<8).contains(i)
+                let gap = touching ? 0.084 : 0.108
+                let hand = pinchHand(x: 0.4+Double(i)*0.002,gap: gap,spread: spread)
+                gesture.update([hand],time: Double(i)/30,camera: size,mapper: mapper)
+                if !touching {
+                    XCTAssertFalse(gesture.writing)
+                    XCTAssertTrue(gesture.samples.isEmpty)
+                } else if i == 7 { XCTAssertTrue(gesture.writing) }
+            }
+        }
+    }
+
+    func testPinchStaysContinuousWithClippedPalmButStopsOnMissingTip() {
+        var g = AirGesture()
+        let visible: [AirJoint] = [.indexTip,.indexDIP,.indexPIP,.thumbTip]
+        for i in 0..<18 {
+            let hand = pinchHand(x: 0.14-Double(i)*0.001,gap: 0.07,spread: true)
+            var joints = i < 4 ? hand.joints : hand.joints.filter { visible.contains($0.key) }
+            if i == 16 { joints.removeValue(forKey: .thumbTip) }
+            g.update([AirHand(joints: joints,chirality: hand.chirality)],time: Double(i)/30,camera: size,mapper: mapper)
+            if (4..<16).contains(i) {
+                XCTAssertTrue(g.writing)
+                XCTAssertFalse(g.begins)
+                XCTAssertEqual(g.samples.count,1)
+            } else if i >= 16 {
+                XCTAssertFalse(g.writing)
+                XCTAssertTrue(g.samples.isEmpty)
+            }
+        }
+    }
+
+    func testOpenHandSweepReachesAllFiveTipsAndLeavesSnowInFingerGap() throws {
+        var gesture = AirGesture()
+        let chains: [[AirJoint]] = [[.thumbCMC,.thumbMP,.thumbIP,.thumbTip],
+                                    [.indexMCP,.indexPIP,.indexDIP,.indexTip],
+                                    [.middleMCP,.middlePIP,.middleDIP,.middleTip],
+                                    [.ringMCP,.ringPIP,.ringDIP,.ringTip],
+                                    [.littleMCP,.littlePIP,.littleDIP,.littleTip]]
+        var tips = [CGPoint]()
+        for frame in 0..<8 {
+            let x = 0.43+Double(frame)*0.012
+            var joints = pose(x: x).joints
+            tips = []
+            for (i,chain) in chains.enumerated() {
+                let base = joints[chain[0]]?.position ?? CGPoint(x: x-0.02,y: 0.38)
+                for (k,key) in chain.enumerated() {
+                    let t = Double(k)/3
+                    let end = CGPoint(x: base.x+Double(i-2)*0.038*t,y: base.y+(i == 0 ? 0.067 : 0.14)*t)
+                    joints[key] = AirLandmark(position: end,confidence: 0.95)
+                    if k == 3 { tips.append(mapper.map(end)) }
+                }
+            }
+            gesture.update([AirHand(joints: joints,chirality: .left)],time: Double(frame)/30,camera: size,mapper: mapper)
+        }
+        XCTAssertEqual(gesture.state,.erasing)
+        let footprint = try XCTUnwrap(gesture.eraserFootprint)
+        let center = try XCTUnwrap(gesture.position)
+        let gap = CGPoint(x: (tips[1].x+tips[2].x)/2,y: tips[1].y)
+        var brush = SnowfieldBrush(extent: size)
+        for pt in tips + [gap] { brush.receive(.began(pt)) }
+        func height(_ p: CGPoint) -> Float {
+            abs(Float(brush.heights[Int(p.y*Double(brush.height))*brush.width+Int(p.x*Double(brush.width))]))
+        }
+        let before = tips.map(height)
+        let gapBefore = height(gap)
+        brush.erase(from: CGPoint(x: center.x,y: center.y+0.008),to: center,footprint: footprint)
+        for (i,p) in tips.enumerated() { XCTAssertLessThan(height(p),before[i],"digit "+String(i)) }
+        XCTAssertGreaterThan(gapBefore,0)
+        XCTAssertEqual(height(gap),gapBefore)
+    }
+
     func testOnlyAMovingOpenPalmErasesAndFootprintFollowsHandScale() throws {
         func sweep(scale: Double) throws -> SnowfieldPalmFootprint {
             var g = AirGesture()
@@ -140,7 +215,7 @@ final class AirDrawingTests: XCTestCase {
         XCTAssertEqual(original[row+brush.width/4],brush.heights[row+brush.width/4])
     }
 
-    func testFullCameraPreviewAndWritingPointCoincideAcrossCanvas() {
+    func testPinchReachesAllCanvasEdgesWithCameraMarginAndAlignedPreview() {
         let camera = CGSize(width: 640,height: 480)
         for canvas in [CGSize(width: 1600,height: 900),CGSize(width: 900,height: 1600)] {
             for mirror in [true,false] {
@@ -148,10 +223,12 @@ final class AirDrawingTests: XCTestCase {
                 tuning.mirror = mirror
                 let mapper = AirMapper(camera: camera,canvas: canvas,tuning: tuning)
                 let projection = AirProjection(camera: camera,canvas: canvas,mapper: mapper,aligned: false)
-                XCTAssertEqual(mapper.region,CGRect(x: 0,y: 0,width: 1,height: 1))
-                XCTAssertEqual(projection.image,CGRect(origin: .zero,size: canvas))
-                for x in [0.0,0.27,1.0] {
-                    for y in [0.0,0.13,1.0] {
+                XCTAssertGreaterThan(mapper.region.minX,0)
+                XCTAssertGreaterThan(mapper.region.minY,0)
+                XCTAssertEqual(mapper.map(.zero),CGPoint(x: mirror ? 1 : 0,y: 1))
+                XCTAssertEqual(mapper.map(CGPoint(x: 1,y: 1)),CGPoint(x: mirror ? 0 : 1,y: 0))
+                for x in [mapper.region.minX,0.27,mapper.region.maxX] {
+                    for y in [mapper.region.minY,0.43,mapper.region.maxY] {
                         let finger = CGPoint(x: x,y: y)
                         let mapped = mapper.map(finger)
                         XCTAssertEqual(projection.cameraPoint(finger).x, mapped.x*canvas.width, accuracy: 0.001)

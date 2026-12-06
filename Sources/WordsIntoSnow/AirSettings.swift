@@ -33,7 +33,7 @@ struct AirTuning: Codable, Equatable {
     var confirmTime = 0.065, liftTime = 0.0, maxGap = 0.20
     var pointingStraightness = 0.90, foldedReach = 0.82
     var sweepSpeed = 0.95
-    var pinchDistance = 0.17, jump = 1.25
+    var pinchDistance = 0.09, jump = 1.25
     var spacing = 2.3, minMove = 0.0
 
     struct Dial {
@@ -54,7 +54,7 @@ struct AirTuning: Codable, Equatable {
         Dial("Gesture","书写面距离容差","±%",\.planeTolerance,2...15),
         Dial("Gesture","落笔确认","s",\.confirmTime,0...0.25), Dial("Gesture","抬笔确认","s",\.liftTime,0...0.20),
         Dial("Gesture","置信度","0–1",\.confidence,0.15...0.95), Dial("Gesture","伸直率","弦/弧",\.pointingStraightness,0.70...0.995),
-        Dial("Gesture","收指距离","掌长",\.foldedReach,0.35...1.20), Dial("Gesture","捏合距离","掌长",\.pinchDistance,0.10...0.80),
+        Dial("Gesture","收指距离","掌长",\.foldedReach,0.35...1.20), Dial("Gesture","捏合距离","掌长",\.pinchDistance,0.035...0.10),
         Dial("Gesture","扫动速度","掌长/s",\.sweepSpeed,0.20...3.0),
         Dial("Mapping","横向灵敏度","×",\.sensitivityX,0.5...2), Dial("Mapping","纵向灵敏度","×",\.sensitivityY,0.5...2),
         Dial("Mapping","区域最大宽","画幅比",\.activeWidth,0.25...1), Dial("Mapping","区域最大高","画幅比",\.activeHeight,0.25...1),
@@ -84,15 +84,19 @@ struct AirPresetStore {
     func export(_ tuning: AirTuning) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        return try encoder.encode(File(version: 2, tuning: tuning))
+        return try encoder.encode(File(version: 3, tuning: tuning))
     }
     func parse(_ data: Data) throws -> AirTuning {
         guard data.count <= 32768 else { throw Invalid.parameters }
         let file = try JSONDecoder().decode(File.self, from: data)
-        guard (1...2).contains(file.version), AirTuning.dials.allSatisfy({ $0.range.contains(file.tuning[keyPath: $0.key]) })
-        else { throw Invalid.parameters }
+        guard (1...3).contains(file.version) else { throw Invalid.parameters }
         var tuning = file.tuning
-        if file.version == 1 && tuning.pinchDistance == 0.34 { tuning.pinchDistance = AirTuning().pinchDistance }
+        if file.version < 3 {
+            guard (0.10...0.80).contains(tuning.pinchDistance) else { throw Invalid.parameters }
+            let oldDefault = file.version == 1 ? 0.34 : 0.17
+            tuning.pinchDistance = min(0.10,max(0.035,AirTuning().pinchDistance * (tuning.pinchDistance / oldDefault)))
+        }
+        guard AirTuning.dials.allSatisfy({ $0.range.contains(tuning[keyPath: $0.key]) }) else { throw Invalid.parameters }
         return tuning
     }
     var current: AirTuning {
