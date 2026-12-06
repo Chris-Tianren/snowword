@@ -8,6 +8,12 @@ enum SnowfieldStrokeSample {
     case ended(CGPoint?)
 }
 
+/// Half-width and half-length axes of the palm, in normalized canvas coordinates.
+struct SnowfieldPalmFootprint {
+    let across: CGPoint
+    let along: CGPoint
+}
+
 struct SnowfieldBrush {
     private static let radius = 15.0
     var spacing = 2.3
@@ -69,30 +75,40 @@ struct SnowfieldBrush {
 
     /// Brush a soft swath into the existing relief, weighted by distance travelled.
     @discardableResult
-    mutating func erase(from start: CGPoint, to end: CGPoint) -> Bool {
+    mutating func erase(from start: CGPoint, to end: CGPoint, footprint: SnowfieldPalmFootprint) -> Bool {
         guard let a = point(for: start), let b = point(for: end) else { return false }
-        let length = hypot(b.x-a.x, b.y-a.y)
-        guard length > 0.1 else { return false }
-        let count = max(1, Int(ceil(length / 8)))
-        let strength = Float(1 - exp(-length / Double(count) / 18))
-        let radius = 40.0
-        let sx = Double(width) / extent.width, sy = Double(height) / extent.height
-        for step in 0..<count {
-            let t = (Double(step) + 0.5) / Double(count)
-            let x = a.x + (b.x-a.x)*t, y = a.y + (b.y-a.y)*t
-            let left = max(0, Int((x-radius)*sx)), right = min(width-1, Int((x+radius)*sx))
-            let top = max(0, Int((y-radius)*sy)), bottom = min(height-1, Int((y+radius)*sy))
-            for row in top...bottom {
-                let dy = ((Double(row)+0.5)/sy-y)/radius
-                for col in left...right {
-                    let dx = ((Double(col)+0.5)/sx-x)/radius
-                    let weight = Float(max(0, 1-dx*dx-dy*dy))
-                    let i = row*width+col
-                    heights[i] = Float16(Float(heights[i]) * (1-strength*weight*weight))
-                }
-            }
-            dirtyRegion = dirtyRegion.union(CGRect(x: left,y: top,width: right-left+1,height: bottom-top+1))
+        let travel = hypot(b.x-a.x,b.y-a.y)
+        let u = CGPoint(x: footprint.across.x*extent.width,y: footprint.across.y*extent.height)
+        let v = CGPoint(x: footprint.along.x*extent.width,y: footprint.along.y*extent.height)
+        let det = u.x*v.y-u.y*v.x
+        guard travel > 0.1, det.isFinite, abs(det) > 1 else { return false }
+        let rx = hypot(u.x,v.x), ry = hypot(u.y,v.y)
+        let sx = Double(width)/extent.width, sy = Double(height)/extent.height
+        let left = max(0,Int(floor((min(a.x,b.x)-rx)*sx)))
+        let right = min(width-1,Int(ceil((max(a.x,b.x)+rx)*sx)))
+        let top = max(0,Int(floor((min(a.y,b.y)-ry)*sy)))
+        let bottom = min(height-1,Int(ceil((max(a.y,b.y)+ry)*sy)))
+        // In palm coordinates the swept ellipse is a unit-radius capsule. Visit
+        // each affected texel once, even when a quick wave spans many brush widths.
+        func local(_ x: Double, _ y: Double) -> CGPoint {
+            CGPoint(x: (v.y*x-v.x*y)/det,y: (u.x*y-u.y*x)/det)
         }
+        let segment = local(b.x-a.x,b.y-a.y)
+        let length2 = segment.x*segment.x+segment.y*segment.y
+        let strength = Float(1-exp(-travel/max(5,sqrt(abs(det))*0.36)))
+        for row in top...bottom {
+            let y = (Double(row)+0.5)/sy-a.y
+            for col in left...right {
+                let i = row*width+col
+                guard heights[i] != 0 else { continue }
+                let q = local((Double(col)+0.5)/sx-a.x,y)
+                let t = min(1,max(0,(q.x*segment.x+q.y*segment.y)/length2))
+                let dx = q.x-t*segment.x, dy = q.y-t*segment.y
+                let weight = Float(max(0,1-dx*dx-dy*dy))
+                heights[i] = Float16(Float(heights[i]) * (1-strength*weight*weight))
+            }
+        }
+        dirtyRegion = dirtyRegion.union(CGRect(x: left,y: top,width: right-left+1,height: bottom-top+1))
         return true
     }
 

@@ -62,6 +62,7 @@ final class AirPointingTests: XCTestCase {
     func testCanStartLowAndKeepOneStrokeAsWristLeavesView() {
         for confidence: Float in [0.95,0.05] {
             var g = AirGesture()
+            g.tuning.scheme = .bend
             for i in 0...8 {
                 let h = pointing(low: true,wristConfidence: i < 4 ? confidence : 0.05)
                 frame(h,i,&g)
@@ -76,6 +77,7 @@ final class AirPointingTests: XCTestCase {
 
     func testLowPointingActuallyCarvesTheSnowWithPartialLandmarks() throws {
         var g = AirGesture()
+        g.tuning.scheme = .bend
         var brush = SnowfieldBrush(extent: canvas)
         let low = pointing(low: true,wristConfidence: 0)
         var joints = low.joints
@@ -114,6 +116,7 @@ final class AirPointingTests: XCTestCase {
     func testBendDuringWritingStopsInkThroughTravelAndRestartsSeparately() throws {
         for skipDIP in [false, true] {
             var gesture = AirGesture()
+            gesture.tuning.scheme = .bend
             gesture.tuning.liftTime = 0.15
             var snow = SnowfieldBrush(extent: canvas)
             func feed(_ i: Int, bent: Bool, offset: CGFloat = 0) {
@@ -158,6 +161,7 @@ final class AirPointingTests: XCTestCase {
                                          confidence: dip.confidence)
         let lifted = AirHand(joints: curled, chirality: straight.chirality)
         var gesture = AirGesture()
+        gesture.tuning.scheme = .bend
         for i in 0...4 { frame(straight, i, &gesture) }
         XCTAssertTrue(gesture.writing)
         for (i, hand) in [lifted, lifted, straight, lifted, lifted].enumerated() {
@@ -169,6 +173,7 @@ final class AirPointingTests: XCTestCase {
 
     func testCurlingIndexLiftsAndAmbiguousPartialHandsCannotJoinStrokes() {
         var g = AirGesture()
+        g.tuning.scheme = .bend
         let h = pointing(low: true,wristConfidence: 0)
         for i in 0...3 { frame(h,i,&g) }
         XCTAssertTrue(g.writing)

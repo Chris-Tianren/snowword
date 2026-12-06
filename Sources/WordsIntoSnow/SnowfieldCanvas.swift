@@ -90,8 +90,8 @@ final class SnowfieldCanvas: MTKView, MTKViewDelegate {
         needsDisplay = true
     }
 
-    func erase(from start: CGPoint, to end: CGPoint, captured: Double? = nil) {
-        guard acceptsStrokes, brush.erase(from: start, to: end) else { return }
+    func erase(from start: CGPoint, to end: CGPoint, footprint: SnowfieldPalmFootprint, captured: Double? = nil) {
+        guard acceptsStrokes, brush.erase(from: start, to: end, footprint: footprint) else { return }
         pendingCaptureTime = captured
         needsDisplay = true
     }

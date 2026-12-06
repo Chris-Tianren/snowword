@@ -136,7 +136,10 @@ final class AirDebugView: NSVisualEffectView {
             schemes.target = self
             schemes.action = #selector(schemeChanged(_:))
             add(schemes)
-        case "Mapping": toggle("镜像映射与预览", \.mirror)
+        case "Mapping":
+            toggle("整幅镜头映射至全屏", \.fullFrame)
+            toggle("镜像映射与预览", \.mirror)
+            caption("自定义活动区和灵敏度在关闭全屏映射后生效。")
         case "Stroke": toggle("在有效采样之间插值", \.interpolate)
         case "Layers":
             for (title,key): (String,WritableKeyPath<AirLayers,Bool>) in [
@@ -155,7 +158,7 @@ final class AirDebugView: NSVisualEffectView {
         case "Presets": presets()
         default: break
         }
-        if section == "Gesture" || section == "Mapping" { add(live,height: 46) }
+        if section == "Gesture" || section == "Mapping" { add(live,height: 58) }
         for (index,dial) in AirTuning.dials.enumerated() where dial.section == section {
             let label = NSTextField(labelWithString: "")
             label.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
@@ -166,6 +169,7 @@ final class AirDebugView: NSVisualEffectView {
                                   maxValue: dial.range.upperBound,target: self,action: #selector(slid(_:)))
             slider.tag = index
             slider.isContinuous = true
+            slider.isEnabled = dial.key != \.planeTolerance || tuning.usesWritingPlane
             slider.setAccessibilityLabel(dial.label)
             add(slider,height: 19)
         }
@@ -188,6 +192,7 @@ final class AirDebugView: NSVisualEffectView {
         guard let scheme = AirScheme(rawValue: menu.titleOfSelectedItem ?? "") else { return }
         tuning.scheme = scheme
         changed(tuning)
+        build()
         window?.makeFirstResponder(window?.contentView)
     }
     private func presets() {
@@ -237,7 +242,7 @@ final class AirDebugView: NSVisualEffectView {
         replace(value,message: "已应用 · " + (choices.titleOfSelectedItem ?? ""))
     }
 
-    func update(frame: AirFrame, gesture: AirGesture, canvas: SnowfieldCanvas, received: Double) {
+    func update(frame: AirFrame, gesture: AirGesture, canvas: SnowfieldCanvas, received: Double, plane: AirWritingPlane) {
         let now = ProcessInfo.processInfo.systemUptime
         if rateStart == nil { rateStart = (now,canvas.renderedFrames) }
         if let start = rateStart, now-start.time >= 1 {
@@ -251,8 +256,13 @@ final class AirDebugView: NSVisualEffectView {
         let m = frame.metrics
         let tip = (gesture.hand ?? frame.hands.first)?.joints[.indexTip]
         let recent = now-(canvas.lastSubmitTime ?? 0) < 1
+        let distance = plane.relativeDistance.map { n($0*100) + "%" } ?? "—"
+        let controlReading = gesture.tuning.usesWritingPlane
+            ? "相对距离 " + distance + "    " + String(describing: plane.state)
+            : "两指间距 " + n(gesture.pinchRatio.map { $0*100 }) + "% 掌长"
+        let control = gesture.eraserFootprint != nil ? "掌心" : (gesture.tuning.scheme == .pinch ? "捏合中点" : "食指")
         live.stringValue = gesture.intent.rawValue + " → " + gesture.state.rawValue + "   " + n(gesture.transitionTime.map { $0*1000 }) + " ms\n"
-            + xy(tip?.position) + " → " + xy(gesture.mapped)
+            + xy(tip?.position) + " → " + xy(gesture.mapped) + "\n" + controlReading
         stats.stringValue = [
             "Camera  " + n(m.cameraFPS) + " FPS     Vision  " + n(m.visionFPS) + " FPS",
             "Vision  " + n(m.inferenceMS) + " ms      Metal  " + n(fps) + " FPS",
@@ -261,7 +271,8 @@ final class AirDebugView: NSVisualEffectView {
             "主线程输入处理 " + n((now-received)*1000) + " ms",
             "系统丢帧 " + String(m.systemDrops) + "    最新帧替换 " + String(m.replaced),
             "等待识别 " + String(m.pending) + " / 1（结果交付时）",
-            gesture.tuning.scheme.rawValue + "    控制点 " + (gesture.position == nil ? "—" : gesture.usingEdge ? "拳侧" : "食指"),
+            gesture.tuning.scheme.rawValue + "    控制点 " + (gesture.position == nil ? "—" : control),
+            controlReading,
             "意图 " + gesture.intent.rawValue + "    状态 " + gesture.state.rawValue,
             "写入 " + (gesture.writing ? "↓" : "↑") + "    最近切换 " + n(gesture.transitionTime.map { $0*1000 }) + " ms",
             "最近中断  " + (gesture.lastInterruption ?? "—"),

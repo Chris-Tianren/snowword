@@ -14,7 +14,7 @@ struct AirProjection {
     let mirror: Bool
     init(camera: CGSize, canvas: CGSize, mapper: AirMapper, aligned: Bool) {
         mirror = mapper.mirrored
-        if aligned {
+        if mapper.fullFrame || aligned {
             let r = mapper.region
             let w = canvas.width/r.width, h = canvas.height/r.height
             image = CGRect(x: -(mirror ? 1-r.maxX : r.minX)*w, y: -r.minY*h, width: w, height: h)
@@ -59,6 +59,7 @@ final class AirGuides: NSView {
     private var projection: AirProjection?
     private var area = CGRect.zero
     private var raw: CGPoint?, filtered: CGPoint?
+    private var palm: SnowfieldPalmFootprint?
     private var history: [(CGPoint, CGPoint)] = []
     private var status = ""
     private var previousState: AirState?
@@ -73,6 +74,7 @@ final class AirGuides: NSView {
         hand = nil
         raw = nil
         filtered = nil
+        palm = nil
         status = ""
         needsDisplay = true
     }
@@ -80,8 +82,9 @@ final class AirGuides: NSView {
         self.projection = projection
         area = mapper.region
         hand = gesture.hand ?? frame.hands.first
-        raw = hand?.joints[.indexTip].map { mapper.map($0.position) }
+        raw = gesture.mapped
         filtered = gesture.position
+        palm = gesture.state == .erasing ? gesture.eraserFootprint : nil
         status = gesture.writing ? "↓ Drawing" : "↑ " + gesture.intent.rawValue
         if previousState != gesture.state || gesture.begins || gesture.position == nil { history.removeAll(keepingCapacity: true) }
         previousState = gesture.state
@@ -134,7 +137,19 @@ final class AirGuides: NSView {
             dot(canvas(raw), .systemOrange, 8)
             if let tip = hand?.joints[.indexTip] { dot(projection.cameraPoint(tip.position), .systemOrange, 3) }
         }
-        if options.filtered, let filtered { dot(canvas(filtered), .systemTeal, 5) }
+        if options.filtered, let filtered {
+            let center = canvas(filtered)
+            dot(center, .systemTeal, 5)
+            if let palm {
+                let outline = NSBezierPath(ovalIn: CGRect(x: -1,y: -1,width: 2,height: 2))
+                outline.transform(using: AffineTransform(m11: palm.across.x*bounds.width,m12: -palm.across.y*bounds.height,
+                                                         m21: palm.along.x*bounds.width,m22: -palm.along.y*bounds.height,
+                                                         tX: center.x,tY: center.y))
+                NSColor.systemTeal.withAlphaComponent(0.65).setStroke()
+                outline.lineWidth = 1.5
+                outline.stroke()
+            }
+        }
         if options.state {
             (status as NSString).draw(at: CGPoint(x: 22,y: 18),
                 withAttributes: [.foregroundColor: NSColor.labelColor,.font: NSFont.monospacedSystemFont(ofSize: 14,weight: .medium)])

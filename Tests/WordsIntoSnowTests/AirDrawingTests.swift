@@ -5,6 +5,13 @@ import Vision
 import XCTest
 @testable import WordsIntoSnow
 
+// Gesture-only unit tests supply contact explicitly. Integration tests use the real plane.
+extension AirGesture {
+    mutating func update(_ hands: [AirHand], time: Double, camera: CGSize, mapper: AirMapper, spaceHeld: Bool = false) {
+        update(hands,time: time,camera: camera,mapper: mapper,spaceHeld: spaceHeld,contact: { _,_ in true })
+    }
+}
+
 final class AirDrawingTests: XCTestCase {
     private let size = CGSize(width: 400,height: 400)
     private var mapper: AirMapper { AirMapper(camera: size,canvas: size,tuning: AirTuning()) }
@@ -30,8 +37,224 @@ final class AirDrawingTests: XCTestCase {
         return AirHand(joints: joints,chirality: side)
     }
 
+    private func hand(atDepth depth: Double, x: Double = 0.5) -> AirHand {
+        let hand = pose()
+        let joints = hand.joints.mapValues { joint in
+            let p = joint.position
+            return AirLandmark(position: CGPoint(x: x+(p.x-0.5)/depth, y: 0.42+(p.y-0.42)/depth),
+                               confidence: joint.confidence)
+        }
+        return AirHand(joints: joints, chirality: hand.chirality)
+    }
+
+    private func pinchHand(x: Double, gap: Double, spread: Bool, scale: Double = 1,
+                           side: VNChirality = .left, thumbConfidence: Float = 0.95) -> AirHand {
+        var joints = pose().joints
+        let tip = joints[.indexTip]!.position
+        joints[.thumbTip] = AirLandmark(position: CGPoint(x: tip.x-gap*0.1,y: tip.y),confidence: thumbConfidence)
+        if spread {
+            for finger: [AirJoint] in [[.middleMCP,.middlePIP,.middleDIP,.middleTip],
+                                       [.ringMCP,.ringPIP,.ringDIP,.ringTip],[.littleMCP,.littlePIP,.littleDIP,.littleTip]] {
+                let base = joints[finger[0]]!.position
+                for i in 1...3 {
+                    let p = CGPoint(x: base.x,y: base.y+Double(i)*0.03)
+                    joints[finger[i]] = AirLandmark(position: p,confidence: 0.95)
+                }
+            }
+        }
+        return AirHand(joints: joints.mapValues { joint in
+            let dx = (joint.position.x-0.5)*scale
+            let p = CGPoint(x: x+(side == .left ? dx : -dx), y: 0.42+(joint.position.y-0.42)*scale)
+            return AirLandmark(position: p,confidence: joint.confidence)
+        },chirality: side)
+    }
+
+    func testBothPinchShapesLiftThroughTravelAndRestartWithoutJoiningSnow() {
+        for side: VNChirality in [.left,.right] {
+            var g = AirGesture()
+            XCTAssertEqual(g.tuning.scheme,.pinch)
+            var brush = SnowfieldBrush(extent: size)
+            var tick = 0
+            func frame(_ x: Double, _ gap: Double, spread: Bool, confidence: Float = 0.95) {
+                let hand = pinchHand(x: x,gap: gap,spread: spread,side: side,thumbConfidence: confidence)
+                let writing = g.writing
+                g.update([hand],time: Double(tick)/30,camera: size,mapper: mapper) { _,_ in
+                    XCTFail("The default pinch must work before any calibration"); return false
+                }
+                if writing && !g.writing { brush.receive(.ended(nil)) }
+                for (i,p) in g.samples.enumerated() { brush.receive(g.begins && i == 0 ? .began(p) : .moved(p)) }
+                tick += 1
+            }
+            for _ in 0..<4 { frame(0.24,0.065,spread: true) }
+            XCTAssertTrue(g.writing)
+            frame(0.26,0.065,spread: false)
+            XCTAssertTrue(g.writing)
+            let first = brush.heights
+            for i in 0...14 { frame(0.26+0.033*Double(i),0.45,spread: false) }
+            XCTAssertFalse(g.writing)
+            XCTAssertTrue(brush.heights == first)
+            for _ in 0..<4 { frame(0.73,0.08,spread: false) }
+            XCTAssertTrue(g.writing)
+            XCTAssertTrue(brush.heights != first)
+            XCTAssertTrue((0..<brush.height).allSatisfy { brush.heights[$0*brush.width+brush.width/2] == 0 })
+            frame(0.74,0.05,spread: false,confidence: 0.1)
+            XCTAssertFalse(g.writing)
+            XCTAssertTrue(g.samples.isEmpty)
+        }
+    }
+
+    func testOnlyAMovingOpenPalmErasesAndFootprintFollowsHandScale() throws {
+        func sweep(scale: Double) throws -> SnowfieldPalmFootprint {
+            var g = AirGesture()
+            func frame(_ i: Int, offset: Double, gap: Double) {
+                let hand = pinchHand(x: 0.3+offset,gap: gap,spread: true,scale: scale)
+                g.update([hand],time: Double(i)/30,camera: size,mapper: mapper)
+            }
+            for i in 0..<5 { frame(i,offset: 0,gap: 1) }
+            XCTAssertEqual(g.state,.hovering)
+            for i in 5..<12 { frame(i,offset: Double(i-4)*0.015*scale,gap: 1) }
+            XCTAssertEqual(g.state,.erasing)
+            let footprint = try XCTUnwrap(g.eraserFootprint)
+            frame(12,offset: 7*0.015*scale,gap: 1)
+            XCTAssertEqual(g.state,.hovering)
+            for i in 13..<19 { frame(i,offset: Double(i-5)*0.015*scale,gap: 0.05) }
+            XCTAssertTrue(g.writing)
+            XCTAssertNil(g.eraserFootprint)
+            return footprint
+        }
+        let small = try sweep(scale: 0.8), large = try sweep(scale: 1.6)
+        XCTAssertEqual(large.across.x,2*small.across.x,accuracy: 0.0001)
+        XCTAssertEqual(large.along.y,2*small.along.y,accuracy: 0.0001)
+        var brush = SnowfieldBrush(extent: size)
+        brush.receive(.began(CGPoint(x: 0.2,y: 0.5)))
+        brush.receive(.ended(CGPoint(x: 0.8,y: 0.5)))
+        let original = brush.heights
+        let from = CGPoint(x: 0.50,y: 0.47), to = CGPoint(x: 0.50,y: 0.53)
+        let row = brush.height/2*brush.width
+        // Inside the larger palm's half-width, beyond the smaller one's edge.
+        let edge = row+Int((0.5+abs(small.across.x)*1.45)*Double(brush.width))
+        brush.erase(from: from,to: to,footprint: small)
+        XCTAssertEqual(original[edge],brush.heights[edge])
+        brush.erase(from: from,to: to,footprint: large)
+        XCTAssertLessThan(abs(brush.heights[edge]),abs(original[edge]))
+        XCTAssertEqual(original[row+brush.width/4],brush.heights[row+brush.width/4])
+    }
+
+    func testFullCameraPreviewAndWritingPointCoincideAcrossCanvas() {
+        let camera = CGSize(width: 640,height: 480)
+        for canvas in [CGSize(width: 1600,height: 900),CGSize(width: 900,height: 1600)] {
+            for mirror in [true,false] {
+                var tuning = AirTuning()
+                tuning.mirror = mirror
+                let mapper = AirMapper(camera: camera,canvas: canvas,tuning: tuning)
+                let projection = AirProjection(camera: camera,canvas: canvas,mapper: mapper,aligned: false)
+                XCTAssertEqual(mapper.region,CGRect(x: 0,y: 0,width: 1,height: 1))
+                XCTAssertEqual(projection.image,CGRect(origin: .zero,size: canvas))
+                for x in [0.0,0.27,1.0] {
+                    for y in [0.0,0.13,1.0] {
+                        let finger = CGPoint(x: x,y: y)
+                        let mapped = mapper.map(finger)
+                        XCTAssertEqual(projection.cameraPoint(finger).x, mapped.x*canvas.width, accuracy: 0.001)
+                        XCTAssertEqual(projection.cameraPoint(finger).y, (1-mapped.y)*canvas.height, accuracy: 0.001)
+                    }
+                }
+            }
+        }
+    }
+
+    func testDepthBandAndUncertainMeasurementsRequireFreshContact() {
+        var plane = AirWritingPlane()
+        var tuning = AirTuning()
+        tuning.scheme = .bend
+        var time = 0.0
+        func sample(_ hand: AirHand, extended: Bool = true) -> Bool {
+            defer { time += 1.0/30 }
+            return plane.evaluate(hand,pose: extended ? .pointing : .other,camera: size,time: time,tuning: tuning)
+        }
+        XCTAssertFalse(sample(pose()))
+        plane.begin()
+        for _ in 0..<10 { XCTAssertFalse(sample(pose())) }
+        XCTAssertFalse(sample(pose(pointing: false),extended: false))
+        for _ in 0..<10 { XCTAssertFalse(sample(pose())) }
+        XCTAssertEqual(plane.state,.calibrating)
+        for _ in 0..<12 { XCTAssertFalse(sample(pose())) }
+        XCTAssertEqual(plane.state,.stepBack)
+        XCTAssertFalse(sample(hand(atDepth: 1.12)))
+        XCTAssertEqual(plane.state,.tooFar)
+        XCTAssertTrue(sample(hand(atDepth: 1.02,x: 0.20)))
+        XCTAssertTrue(sample(hand(atDepth: 1.07,x: 0.78)))
+        XCTAssertFalse(sample(hand(atDepth: 1.09)))
+        XCTAssertFalse(sample(hand(atDepth: 1.07)))
+        XCTAssertTrue(sample(hand(atDepth: 1)))
+        XCTAssertFalse(sample(hand(atDepth: 0.85)))
+        XCTAssertEqual(plane.state,.tooNear)
+        var joints = pose().joints
+        joints[.indexTip] = joints[.indexDIP]
+        XCTAssertFalse(sample(AirHand(joints: joints,chirality: .left)))
+        XCTAssertEqual(plane.state,.uncertain)
+        XCTAssertFalse(sample(pose(side: .right)))
+        XCTAssertFalse(sample(AirHand(joints: joints.filter { $0.key == .wrist || $0.key == .indexMCP },chirality: .left)))
+        XCTAssertNil(plane.relativeDistance)
+        plane.begin()
+        XCTAssertFalse(sample(pose()))
+        XCTAssertEqual(plane.state,.calibrating)
+    }
+
+    func testRetreatTravelAndReentryNeverJoinStrokesOnSnow() {
+        var plane = AirWritingPlane(), gesture = AirGesture()
+        gesture.tuning.scheme = .bend
+        var brush = SnowfieldBrush(extent: size)
+        var tick = 0
+        func frame(x: Double, depth: Double) {
+            let time = Double(tick)/30
+            tick += 1
+            let wasWriting = gesture.writing
+            let tuning = gesture.tuning
+            gesture.update([hand(atDepth: depth,x: x)],time: time,camera: size,mapper: mapper) { hand, pose in
+                plane.evaluate(hand,pose: pose,camera: size,time: time,tuning: tuning)
+            }
+            if wasWriting && !gesture.writing { brush.receive(.ended(nil)) }
+            for (index,p) in gesture.samples.enumerated() {
+                brush.receive(gesture.begins && index == 0 ? .began(p) : .moved(p))
+            }
+        }
+        let blank = brush.heights
+        plane.begin()
+        for _ in 0..<22 { frame(x: 0.25,depth: 1) }
+        XCTAssertTrue(brush.heights == blank)
+        frame(x: 0.25,depth: 1.2)
+        for _ in 0..<4 { frame(x: 0.25,depth: 1) }
+        frame(x: 0.28,depth: 1)
+        let first = brush.heights
+        XCTAssertTrue(first != blank)
+        for i in 0...15 { frame(x: 0.28+Double(i)*0.03,depth: 1.15) }
+        XCTAssertTrue(first == brush.heights)
+        for _ in 0..<4 { frame(x: 0.73,depth: 1) }
+        XCTAssertTrue(gesture.writing)
+        XCTAssertTrue(first != brush.heights)
+        XCTAssertTrue((0..<brush.height).allSatisfy { brush.heights[$0*brush.width+brush.width/2] == 0 })
+    }
+
+    func testCalibrationRejectsAMovingHandAndToleratesOneNoisyFrame() {
+        var plane = AirWritingPlane()
+        plane.begin()
+        let tuning = AirTuning()
+        for i in 0...29 {
+            let writing = plane.evaluate(hand(atDepth: 0.72+Double(i)*0.022),pose: .pointing,camera: size,
+                                         time: Double(i)/30,tuning: tuning)
+            XCTAssertFalse(writing)
+        }
+        XCTAssertEqual(plane.state,.calibrating)
+        for i in 30...54 {
+            let depth = i == 45 ? 1.16 : 1.0
+            XCTAssertFalse(plane.evaluate(hand(atDepth: depth),pose: .pointing,camera: size,time: Double(i)/30,tuning: tuning))
+        }
+        XCTAssertEqual(plane.state,.stepBack)
+    }
+
     func testAcquireLiftLossAndReplacementRequireNewConfirmation() {
         var g = AirGesture()
+        g.tuning.scheme = .bend
         func sample(_ hands: [AirHand], _ t: Int) {
             g.update(hands,time: Double(t)/30,camera: size,mapper: mapper)
         }
@@ -60,22 +283,24 @@ final class AirDrawingTests: XCTestCase {
         XCTAssertEqual(g.state,.hovering)
     }
 
-    func testSideFistRequiresSustainedMotionAndStopsImmediately() {
+    func testFoldedHandNeverErasesDuringMotion() {
         var g = AirGesture()
         for i in 0..<10 { g.update([pose(pointing: false)],time: Double(i)/30,camera: size,mapper: mapper) }
         XCTAssertEqual(g.state,.hovering)
         for i in 10...18 {
             g.update([pose(x: 0.5+0.009*Double(i-9),pointing: false)],time: Double(i)/30,camera: size,mapper: mapper)
         }
-        XCTAssertEqual(g.state,.erasing)
+        XCTAssertNotEqual(g.state,.erasing)
         g.update([pose(x: 0.581,pointing: false)],time: 19.0/30,camera: size,mapper: mapper)
         XCTAssertEqual(g.state,.hovering)
     }
 
     func testMappingMirrorsAndPreservesCameraAspectAcrossRetinaScales() {
         let camera = CGSize(width: 640,height: 480)
-        let a = AirMapper(camera: camera,canvas: CGSize(width: 1200,height: 750),tuning: AirTuning())
-        let b = AirMapper(camera: camera,canvas: CGSize(width: 2400,height: 1500),tuning: AirTuning())
+        var tuning = AirTuning()
+        tuning.fullFrame = false
+        let a = AirMapper(camera: camera,canvas: CGSize(width: 1200,height: 750),tuning: tuning)
+        let b = AirMapper(camera: camera,canvas: CGSize(width: 2400,height: 1500),tuning: tuning)
         XCTAssertEqual(a.region,b.region)
         XCTAssertEqual(a.region.width*640/(a.region.height*480),1.6,accuracy: 0.0001)
         XCTAssertEqual(a.map(CGPoint(x: 1,y: 1)),.zero)
@@ -84,6 +309,7 @@ final class AirDrawingTests: XCTestCase {
 
     func testJitterIsFilteredAndAGapStartsInHover() throws {
         var gesture = AirGesture()
+        gesture.tuning.scheme = .bend
         var positions: [Double] = []
         for i in 0..<20 {
             let x = i.isMultiple(of: 2) ? 0.498 : 0.502
@@ -105,11 +331,12 @@ final class AirDrawingTests: XCTestCase {
         let outside = brush.height/2*brush.width+brush.width/5
         let original = brush.heights
         let a = CGPoint(x: 0.45,y: 0.5), b = CGPoint(x: 0.55,y: 0.5)
-        brush.erase(from: a,to: a)
+        let palm = SnowfieldPalmFootprint(across: CGPoint(x: 0.1,y: 0),along: CGPoint(x: 0,y: 0.1))
+        brush.erase(from: a,to: a,footprint: palm)
         XCTAssertEqual(brush.heights,original)
-        brush.erase(from: a,to: b)
+        brush.erase(from: a,to: b,footprint: palm)
         let first = brush.heights
-        brush.erase(from: b,to: a)
+        brush.erase(from: b,to: a,footprint: palm)
         for i in indices {
             XCTAssertLessThan(abs(first[i]),abs(original[i]))
             XCTAssertLessThan(abs(brush.heights[i]),abs(first[i]))
@@ -120,6 +347,7 @@ final class AirDrawingTests: XCTestCase {
 
     func testGestureSchemesCandidateReplayAndImmediateInkFreeze() throws {
         var g = AirGesture()
+        g.tuning.scheme = .bend
         func sample(_ hand: AirHand?, _ t: Double, space: Bool = false) {
             g.update(hand.map { [$0] } ?? [], time: t, camera: size, mapper: mapper, spaceHeld: space)
         }
@@ -184,6 +412,7 @@ final class AirDrawingTests: XCTestCase {
         for mirror in [true,false] {
             var tuning = AirTuning()
             tuning.mirror = mirror
+            tuning.fullFrame = false
             tuning.offsetY = 0.18
             tuning.sensitivityX = 1.4
             let m = AirMapper(camera: camera,canvas: canvas,tuning: tuning)
@@ -232,6 +461,30 @@ final class AirDrawingTests: XCTestCase {
         t.spacing = 0
         XCTAssertThrowsError(try store.parse(store.export(t)))
         XCTAssertThrowsError(try store.parse(Data("{}".utf8)))
+    }
+
+    func testOldPresetDefaultsAndNewPlaneParametersRoundTrip() throws {
+        let store = AirPresetStore()
+        var legacy = AirTuning()
+        legacy.scheme = .bend
+        legacy.pinchDistance = 0.34
+        let v1 = try JSONEncoder().encode(AirPresetStore.File(version: 1,tuning: legacy))
+        let old = try store.parse(v1)
+        XCTAssertEqual(old.scheme,.bend)
+        XCTAssertEqual(old.pinchDistance,AirTuning().pinchDistance)
+        let id = UUID().uuidString
+        let prefs = try XCTUnwrap(UserDefaults(suiteName: id))
+        defer { prefs.removePersistentDomain(forName: id) }
+        prefs.set(v1,forKey: "AirLab.current")
+        XCTAssertEqual(AirPresetStore(prefs).current.scheme,.pinch)
+        XCTAssertTrue(old.fullFrame)
+        XCTAssertEqual(old.planeTolerance,6)
+        var custom = old
+        custom.fullFrame = false
+        custom.planeTolerance = 4
+        XCTAssertEqual(try store.parse(store.export(custom)),custom)
+        custom.planeTolerance = 20
+        XCTAssertThrowsError(try store.parse(store.export(custom)))
     }
 #endif
 
@@ -362,9 +615,16 @@ final class AirDrawingTests: XCTestCase {
         view.toggleDebug()
         XCTAssertTrue(camera.preview)
 #endif
-        let start = ProcessInfo.processInfo.systemUptime - 0.12
+        var start = ProcessInfo.processInfo.systemUptime - 0.12
         for i in 0..<4 {
             receive?(AirFrame(hands: [pose()], size: size, time: start+Double(i)/30, preview: nil))
+        }
+        XCTAssertTrue(canvas.brush.heights == mouseSnow)
+        start = ProcessInfo.processInfo.systemUptime
+        var pinched = pose().joints
+        pinched[.thumbTip] = pinched[.indexTip]
+        for i in 0..<4 {
+            receive?(AirFrame(hands: [AirHand(joints: pinched,chirality: .left)], size: size, time: start+Double(i)/30, preview: nil))
         }
         let sharedSnow = canvas.brush.heights
         XCTAssertNotEqual(sharedSnow, mouseSnow)
