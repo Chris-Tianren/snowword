@@ -1,4 +1,4 @@
-# 字化雪 · SnowWord
+# <img src=".github/assets/snowword-wordmark-light.svg#gh-light-mode-only" width="440" alt="字化雪 · SnowWord"> <img src=".github/assets/snowword-wordmark-dark.svg#gh-dark-mode-only" width="440" alt="字化雪 · SnowWord">
 
 [English](README.md) · **简体中文**
 
