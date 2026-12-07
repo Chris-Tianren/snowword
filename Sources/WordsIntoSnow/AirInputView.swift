@@ -23,6 +23,7 @@ final class AirInputView: NSView {
     private var gesture = AirGesture()
     private var plane = AirWritingPlane()
     private let setPlane = NSButton(title: airText("Set writing plane","设定书写面"), target: nil, action: nil)
+    private let compactReach = NSButton(checkboxWithTitle: airText("Compact reach","小范围书写"),target: nil,action: nil)
     private var hasUsedPinch = false
     private var inputHint: String {
         if gesture.tuning.scheme == .pinch && !hasUsedPinch {
@@ -118,6 +119,13 @@ final class AirInputView: NSView {
         setPlane.action = #selector(placePlane)
         setPlane.isHidden = true
         controls.addArrangedSubview(setPlane)
+        compactReach.target = self
+        compactReach.action = #selector(changeReach)
+        compactReach.state = UserDefaults.standard.bool(forKey: "AirDrawingCompactReach") ? .on : .off
+        compactReach.toolTip = airText("Reach all four corners with your hand closer to the center of the camera.",
+                                       "在镜头中央用较小的动作写满屏幕四角。")
+        compactReach.isHidden = true
+        controls.addArrangedSubview(compactReach)
 #if DEBUG
         if allowDebug {
             labButton.bezelStyle = .inline
@@ -290,6 +298,7 @@ final class AirInputView: NSView {
         handInFrame = false
         watchdog = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in self?.checkCapture() }
         setPlane.isHidden = !gesture.tuning.usesWritingPlane
+        compactReach.isHidden = gesture.tuning.scheme != .pinch || !gesture.tuning.fullFrame
         hint.stringValue = inputHint
         camera.start()
     }
@@ -299,6 +308,11 @@ final class AirInputView: NSView {
         breakStroke()
         plane.begin()
         hint.stringValue = inputHint
+    }
+
+    @objc private func changeReach() {
+        breakStroke()
+        UserDefaults.standard.set(compactReach.state == .on,forKey: "AirDrawingCompactReach")
     }
 
     private func cameraFailure() {
@@ -336,6 +350,7 @@ final class AirInputView: NSView {
         capture?.stop()
         capture = nil
         setPlane.isHidden = true
+        compactReach.isHidden = true
         hasUsedPinch = false
         plane = AirWritingPlane()
         awaitingActivation = false
@@ -392,7 +407,8 @@ final class AirInputView: NSView {
     private func consume(_ frame: AirFrame) {
         guard phase == .capturing, let canvas else { return }
         let now = ProcessInfo.processInfo.systemUptime
-        let mapper = AirMapper(camera: frame.size, canvas: canvas.bounds.size, tuning: gesture.tuning)
+        let mapper = AirMapper(camera: frame.size, canvas: canvas.bounds.size, tuning: gesture.tuning,
+                               compactReach: compactReach.state == .on)
         let projection = AirProjection(camera: frame.size, canvas: canvas.bounds.size, mapper: mapper, aligned: layers.aligned)
         if layers.camera, let image = frame.preview {
             backdrop.display(image, projection: projection)
@@ -486,6 +502,7 @@ final class AirInputView: NSView {
             self.breakStroke()
             self.gesture.tuning = tuning
             self.setPlane.isHidden = self.phase != .capturing || !tuning.usesWritingPlane
+            self.compactReach.isHidden = self.phase != .capturing || tuning.scheme != .pinch || !tuning.fullFrame
             if self.phase == .capturing { self.hint.stringValue = self.inputHint }
             if self.phase == .guide { self.guideCard() }
             if self.phase == .capturing { self.canvas?.configureStroke(tuning) }

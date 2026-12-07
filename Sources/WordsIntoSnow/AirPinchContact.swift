@@ -44,17 +44,35 @@ enum AirPinchContact {
             return max(abs(residual.x),abs(residual.y),abs(residual.z))
         }
         let center = (index+thumb)*0.5, normal = SIMD2(-delta.y,delta.x)
-        let flanks = [-1.0,1.0].compactMap { sign -> Double? in
-            let samples = [1.4,2.0,2.6].compactMap { color(center+normal*(sign*$0)) }.map(padDistance).sorted()
+        // A dark crease between touching pads can differ from both pad colors.
+        // A visible slit must also resemble the scene and extend through the pads.
+        let flanks = [-1.0,1.0].compactMap { sign -> SIMD3<Double>? in
+            let samples = [1.4,2.0,2.6].compactMap { color(center+normal*(sign*$0)) }
+                .sorted { padDistance($0) < padDistance($1) }
             return samples.count == 3 ? samples[1] : nil
+        }.filter { padDistance($0) >= 10 }
+        guard let contrast = flanks.map(padDistance).max() else { return .uncertain }
+        var reachable = Set(0..<7)
+        for row in -2...2 {
+            var next = Set<Int>()
+            for col in 0..<7 where reachable.contains(where: { abs($0-col) <= 1 }) {
+                let sample = index + delta*(Double(col+1)/8) + normal*(Double(row)*0.26)
+                guard let c = color(sample) else { continue }
+                let fromPad = padDistance(c)
+                if fromPad >= 9 && flanks.contains(where: { background in
+                    let diff = c-background
+                    return max(abs(diff.x),abs(diff.y),abs(diff.z)) < fromPad*0.75
+                }) { next.insert(col) }
+            }
+            reachable = next
+            if reachable.isEmpty { break }
         }
-        guard let contrast = flanks.max(), contrast >= 10 else { return .uncertain }
-        let distances = [0.15,0.33,0.50,0.67,0.85].compactMap { color(index+delta*$0) }.map(padDistance)
-        guard distances.count == 5, let peak = distances.max() else { return .uncertain }
-        // Reject even a narrow background-colored band. Texture or shading at
-        // the pad edges can vary more than the majority of the samples.
-        if peak < contrast*0.78 && distances.sorted()[2] < contrast*0.50 { return .joined }
-        if distances.filter({ $0 > max(9,contrast*0.65) }).count >= 2 { return .gap }
+        if !reachable.isEmpty { return .gap }
+        for offset in [0.0,-0.18,0.18] {
+            let distances = [0.15,0.33,0.5,0.67,0.85].compactMap { color(index+delta*$0+normal*offset) }
+                .map(padDistance).sorted()
+            if distances.count == 5, distances[4] < contrast*0.78, distances[2] < contrast*0.50 { return .joined }
+        }
         return .uncertain
     }
 }

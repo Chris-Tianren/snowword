@@ -39,8 +39,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
   <key>CFBundleName</key><string>SnowWord</string>
   <key>CFBundleDisplayName</key><string>SnowWord</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.4.17</string>
-  <key>CFBundleVersion</key><string>22</string>
+  <key>CFBundleShortVersionString</key><string>0.4.18</string>
+  <key>CFBundleVersion</key><string>23</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSCameraUsageDescription</key><string>Air Drawing uses your camera to follow your hand on this Mac. Video is never saved or uploaded.</string>
   <key>LSUIElement</key><true/>

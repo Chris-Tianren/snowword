@@ -5,7 +5,7 @@ struct AirMapper {
     let region: CGRect // Vision coordinates, before mirroring
     let mirrored: Bool
     let fullFrame: Bool
-    init(camera: CGSize, canvas: CGSize, tuning: AirTuning) {
+    init(camera: CGSize, canvas: CGSize, tuning: AirTuning, compactReach: Bool = false) {
         mirrored = tuning.mirror
         fullFrame = tuning.fullFrame
         if fullFrame {
@@ -13,7 +13,12 @@ struct AirMapper {
             // visible canvas for the knuckles and wrist at the end of a stroke.
             let sensor = CGRect(x: 0,y: 0,width: 1,height: 1)
             // At the lower corners the wrist extends below and beside the pinch.
-            region = tuning.scheme == .pinch ? CGRect(x: 0.16,y: 0.27,width: 0.68,height: 0.64) : sensor
+            if tuning.scheme == .pinch {
+                let writingArea = CGRect(x: 0.16,y: 0.27,width: 0.68,height: 0.64)
+                region = compactReach ? writingArea.insetBy(dx: 0.10,dy: 0.09) : writingArea
+            } else {
+                region = sensor
+            }
             return
         }
         let aspect = canvas.width / max(1, canvas.height) * camera.height / max(1, camera.width)
@@ -91,6 +96,7 @@ struct AirGesture {
     private var side = VNChirality.unknown
     private var lastSeen = -Double.infinity
     private var recentPalm: (length: Double, time: Double, indexBone: CGFloat?)?
+    private var lastStrongPinch: (time: Double, scale: Double)?
     private var previousTip: CGPoint?
     private var pausedForTip = false
     var strokeOpen: Bool { writing || pausedForTip }
@@ -130,6 +136,7 @@ struct AirGesture {
         writing = false
         position = nil
         pausedForTip = false
+        lastStrongPinch = nil
         recentPalm = nil
         previousTip = nil
         previousPalm = nil
@@ -185,12 +192,21 @@ struct AirGesture {
             }
             guard let center = identityKeys.compactMap({ current[$0] }).first else { return nil }
             if !locked { return (observation, current, center.distance(metric(CGPoint(x: mapper.region.midX,y: mapper.region.midY)))) }
-            if side != .unknown && observation.chirality != .unknown && observation.chirality != side { return nil }
             // A clipped or jittery wrist cannot outweigh several matching knuckles.
             func displacements(_ keys: [AirJoint]) -> [Double] {
                 keys.compactMap { key in current[key].flatMap { p in anchors[key].map { p.distance($0) } } }.sorted()
             }
-            var distances = displacements(palmKeys)
+            // Thumb and index remain available when the wrist and outer digits
+            // leave the frame. Prefer corresponding joints on the writing pair.
+            let local = displacements(fingerKeys)
+            if side != .unknown && observation.chirality != .unknown && observation.chirality != side {
+                // Vision can switch its left/right label while the outer fingers
+                // disappear. Require an uninterrupted, anatomically matched pair.
+                let stableDistance = (lastStrongPinch?.scale ?? 0)*0.22
+                guard tuning.scheme == .pinch, hands.count == 1, hand != nil, dt < 0.115,
+                      local.filter({ $0 < stableDistance }).count >= 4 else { return nil }
+            }
+            var distances = local.count >= 3 ? local : displacements(palmKeys)
             if distances.isEmpty {
                 distances = displacements(fingerKeys)
                 guard distances.count >= 2 else { return nil }
@@ -213,7 +229,21 @@ struct AirGesture {
             guard let p = selected.joints[j], Double(p.confidence) >= tuning.confidence else { return nil }
             return metric(p.position)
         }
-        guard let tip = joint(.indexTip), let rawTip = selected.joints[.indexTip]?.position else { missingTip("食指尖置信度不足",elapsed: dt); return }
+        // During an established stroke, a moderately confident tip can still
+        // be verified against the movement of its own adjoining knuckle.
+        func pinchTip(_ key: AirJoint, knuckle: AirJoint) -> CGPoint? {
+            if let p = joint(key) { return p }
+            guard tuning.scheme == .pinch, strokeOpen, let lastStrongPinch, time-lastStrongPinch.time <= 0.16,
+                  let landmark = selected.joints[key],
+                  Double(landmark.confidence) >= tuning.confidence*0.62,
+                  let base = joint(knuckle), let oldBase = anchors[knuckle],
+                  let oldTip = anchors[key] else { return nil }
+            let p = metric(landmark.position)
+            let delta = CGPoint(x: p.x-oldTip.x-(base.x-oldBase.x),y: p.y-oldTip.y-(base.y-oldBase.y))
+            return delta.distance(.zero) <= lastStrongPinch.scale*0.09 ? p : nil
+        }
+        guard let tip = pinchTip(.indexTip,knuckle: .indexDIP),
+              let rawTip = selected.joints[.indexTip]?.position else { missingTip("食指尖置信度不足",elapsed: dt); return }
         let base = joint(.middleMCP) ?? joint(.indexMCP) ?? joint(.ringMCP) ?? joint(.littleMCP)
         let wrist = joint(.wrist)
         let indexBase = joint(.indexMCP)
@@ -236,7 +266,17 @@ struct AirGesture {
             // The same visible phalanx provides scale while the wrist stays clipped.
             palm = recentPalm.length * indexBone/reference
         } else {
-            palm = knuckleWidth.map { $0 / 0.75 } ?? (proximal ?? 0) * 2
+            if tuning.scheme == .pinch {
+                // Same-hand scale even on first acquisition with the wrist and all
+                // three uninvolved fingers clipped. Do not use the tip gap as scale.
+                let thumbBone = joint(.thumbMP).flatMap { m in joint(.thumbIP).map { m.distance($0) } }
+                let spans = [knuckleWidth.map { $0/0.75 },proximal.map { $0*2 },
+                             indexBone.map { $0*3.3 },thumbBone.map { $0*2.4 }].compactMap { $0 }
+                    .filter { $0 > 0.035 }.sorted()
+                palm = spans.isEmpty ? 0 : (spans[(spans.count-1)/2]+spans[spans.count/2])/2
+            } else {
+                palm = knuckleWidth.map { $0 / 0.75 } ?? (proximal ?? 0) * 2
+            }
         }
         guard palm > 0.035 else { lose("可见手部尺度不足"); return }
         // Arc-to-chord ratio measures curvature in the camera plane independent of hand rotation.
@@ -260,7 +300,7 @@ struct AirGesture {
                 && advance > (writing ? 0.20 : 0.35)
         } else { extended = false }
         let openPalm = others.count >= 2 && others.allSatisfy { $0.straight >= 0.88 && $0.reach > tuning.foldedReach }
-        let thumb = joint(.thumbTip)
+        let thumb = pinchTip(.thumbTip,knuckle: .thumbIP)
         pinchRatio = thumb.map { tip.distance($0)/palm }
         let pointing: Bool
         switch tuning.scheme {
@@ -280,15 +320,30 @@ struct AirGesture {
             pointing = !openPalm && ((writing && others.count >= 2) || (extended && folded))
         case .pinch:
             guard let pinchRatio else { missingTip("拇指尖置信度不足",elapsed: dt); return }
-            // Axially separated tips can look close while a sliver of air is still visible.
-            // Allow a wider tip offset only for side contact corroborated by camera pixels.
-            var limit = min(0.055,tuning.pinchDistance * 0.55)
-            if selected.padContact == .joined, let dip = joint(.indexDIP), let ip = joint(.thumbIP), let thumb {
-                let tipAxes = ((tip.x-dip.x)*(thumb.x-ip.x) + (tip.y-dip.y)*(thumb.y-ip.y))
-                    / max(0.000001,tip.distance(dip)*thumb.distance(ip))
-                if tipAxes > 0.60 { limit = tuning.pinchDistance }
+            // Only the component of the tip separation ahead of *both* pads
+            // represents air between opposing fingertips. Side contact can leave
+            // a measurable offset between the two Vision landmarks.
+            let tight = min(0.055,tuning.pinchDistance*0.55)
+            var contactLikely = pinchRatio <= tight
+            if let thumb, let dip = joint(.indexDIP), let ip = joint(.thumbIP) {
+                let dx = thumb.x-tip.x, dy = thumb.y-tip.y
+                let indexLength = tip.distance(dip), thumbLength = thumb.distance(ip)
+                if min(indexLength,thumbLength) > 0.005 {
+                    let aheadOfIndex = (dx*(tip.x-dip.x) + dy*(tip.y-dip.y))/indexLength
+                    let aheadOfThumb = -(dx*(thumb.x-ip.x) + dy*(thumb.y-ip.y))/thumbLength
+                    let gap = max(0.000001,tip.distance(thumb))
+                    let facing = min(aheadOfIndex,aheadOfThumb)/gap > 0.38
+                        && (aheadOfIndex+aheadOfThumb)/gap > 1.18
+                    let lateral = min(aheadOfIndex,aheadOfThumb) < -0.35*gap
+                    let axisCosine = ((tip.x-dip.x)*(thumb.x-ip.x) + (tip.y-dip.y)*(thumb.y-ip.y))/(indexLength*thumbLength)
+                    let supported = (axisCosine > -0.70 || lateral) &&
+                        (selected.padContact == .joined || strokeOpen || (lateral && pinchRatio <= tuning.pinchDistance))
+                    let offsetLimit = tuning.pinchDistance*(strokeOpen ? 1.50 : 1.20)
+                    contactLikely = contactLikely || (supported && !facing && pinchRatio <= offsetLimit
+                                                      && gap <= min(indexLength,thumbLength)*0.55)
+                }
             }
-            pointing = selected.padContact != .gap && pinchRatio <= limit * (writing ? 1.06 : 1)
+            pointing = selected.padContact != .gap && contactLikely
         case .space:
             pointing = spaceHeld
         }
@@ -313,6 +368,11 @@ struct AirGesture {
         }
         hand = selected
         anchors = currentAnchors
+        if tuning.scheme == .pinch, let thumb {
+            anchors[.indexTip] = tip
+            anchors[.thumbTip] = thumb
+            if joint(.indexTip) != nil && joint(.thumbTip) != nil { lastStrongPinch = (time,palm) }
+        }
         if !locked || selected.chirality != .unknown { side = selected.chirality }
         lastSeen = time
         previousTip = tip
