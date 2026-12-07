@@ -416,8 +416,6 @@ final class AirInputView: NSView {
         }
         lastFrameTime = now
         handInFrame = !frame.hands.isEmpty
-        let previous = gesture.state
-        let previousPosition = gesture.position
         let strokeWasOpen = gesture.strokeOpen
         if now-frame.time >= gesture.tuning.maxGap {
             breakStroke()
@@ -441,7 +439,7 @@ final class AirInputView: NSView {
                 for (index,p) in gesture.samples.enumerated() {
                     canvas.receive(gesture.begins && index == 0 ? .began(p) : .moved(p), captured: frame.captureHostTime)
                 }
-            } else if previous == .erasing, gesture.state == .erasing, let previousPosition, let p = gesture.position,
+            } else if gesture.state == .erasing, let previousPosition = gesture.eraseFrom, let p = gesture.position,
                       let footprint = gesture.eraserFootprint {
                 canvas.erase(from: previousPosition,to: p,footprint: footprint,captured: frame.captureHostTime)
             }

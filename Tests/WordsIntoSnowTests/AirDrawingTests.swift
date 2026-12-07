@@ -264,6 +264,87 @@ final class AirDrawingTests: XCTestCase {
         }
     }
 
+    func testMovingFaceOnPinchKeepsOneStrokeThroughAnAmbiguousFrame() {
+        var g = AirGesture()
+        var starts = 0
+        // A close approached from an open hand, then a stable offset like the
+        // face-on pads in the recording. The two distal joints point into the gap.
+        for i in 0..<15 {
+            let releasing = i >= 12
+            let ratio = i == 0 || releasing ? 0.22 : (i < 5 ? 0.065 : 0.07)
+            let pose = pinchHand(x: 0.5+0.001*Double(i),gap: ratio,spread: true)
+            var joints = pose.joints
+            let index = joints[.indexTip]!.position, thumb = joints[.thumbTip]!.position
+            joints[.indexDIP] = AirLandmark(position: CGPoint(x: index.x+0.025,y: index.y-0.024),confidence: 1)
+            joints[.thumbIP] = AirLandmark(position: CGPoint(x: thumb.x-0.024,y: thumb.y-0.027),confidence: 1)
+            let evidence: AirPinchContact = i == 7 ? .gap : (i < 5 ? .joined : .uncertain)
+            g.update([AirHand(joints: joints,chirality: .left,padContact: evidence)],time: Double(i)/30,camera: size,mapper: mapper)
+            if g.begins { starts += 1 }
+            if i == 7 {
+                XCTAssertTrue(g.strokeOpen)
+                XCTAssertTrue(g.samples.isEmpty)
+            } else if (4..<12).contains(i) {
+                XCTAssertTrue(g.writing)
+            } else if releasing {
+                XCTAssertFalse(g.strokeOpen)
+                XCTAssertTrue(g.samples.isEmpty)
+            }
+        }
+        XCTAssertEqual(starts,1)
+    }
+
+    func testSlowPalmSweepErasesItsFirstSegmentWithAnObscuredIndexTip() throws {
+        var g = AirGesture()
+        var brush = SnowfieldBrush(extent: size)
+        var firstCenter: CGPoint?
+        for i in 0..<14 {
+            let hand = pinchHand(x: 0.4+Double(i)*0.001,gap: 1.3,spread: true)
+            var joints = hand.joints
+            joints.removeValue(forKey: .indexTip)
+            g.update([AirHand(joints: joints,chirality: .left)],time: Double(i)/30,camera: size,mapper: mapper)
+            XCTAssertTrue(g.samples.isEmpty)
+            if i == 0 { XCTAssertNotEqual(g.state,.erasing) }
+            if g.state == .erasing && firstCenter == nil {
+                let start = try XCTUnwrap(g.eraseFrom)
+                let end = try XCTUnwrap(g.position)
+                XCTAssertGreaterThan(abs(end.x-start.x),0.005)
+                firstCenter = start
+                brush.receive(.began(start))
+                brush.receive(.ended(nil))
+                let pixel = Int(start.y*Double(brush.height))*brush.width + Int(start.x*Double(brush.width))
+                let depth = abs(Float(brush.heights[pixel]))
+                XCTAssertGreaterThan(depth,1)
+                XCTAssertTrue(brush.erase(from: start,to: end,footprint: try XCTUnwrap(g.eraserFootprint)))
+                XCTAssertLessThan(abs(Float(brush.heights[pixel])),depth*0.05)
+            }
+        }
+        XCTAssertNotNil(firstCenter)
+    }
+
+    func testOneDistortedLandmarkFrameFreezesButAnActualReleaseEndsTheStroke() {
+        for staysOpen in [false,true] {
+            var g = AirGesture()
+            for i in 0..<7 {
+                let separated = i == 4 || (staysOpen && i > 4)
+                let hand = pinchHand(x: 0.5,gap: separated ? 0.25 : 0.03,spread: true,
+                                     thumbConfidence: i == 4 ? 0.52 : 0.95)
+                var joints = hand.joints
+                if i == 4, let tip = joints[.indexTip]?.position {
+                    joints[.indexDIP] = AirLandmark(position: CGPoint(x: tip.x,y: tip.y-0.025),confidence: 0.9)
+                }
+                g.update([AirHand(joints: joints,chirality: .left)],time: Double(i)/30,camera: size,mapper: mapper)
+                if i == 4 {
+                    XCTAssertTrue(g.strokeOpen)
+                    XCTAssertTrue(g.samples.isEmpty)
+                } else if i > 4 {
+                    XCTAssertEqual(g.writing,!staysOpen)
+                    XCTAssertEqual(g.strokeOpen,!staysOpen)
+                    XCTAssertFalse(g.begins)
+                }
+            }
+        }
+    }
+
     func testBottomRightStrokeFreezesForTwoFramesAndResumesOnce() {
         var g = AirGesture()
         for i in 0..<8 {

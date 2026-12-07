@@ -55,7 +55,7 @@ struct AirTuning: Codable, Equatable {
         Dial("Gesture","落笔确认","s",\.confirmTime,0...0.25), Dial("Gesture","抬笔确认","s",\.liftTime,0...0.20),
         Dial("Gesture","置信度","0–1",\.confidence,0.15...0.95), Dial("Gesture","伸直率","弦/弧",\.pointingStraightness,0.70...0.995),
         Dial("Gesture","收指距离","掌长",\.foldedReach,0.35...1.20), Dial("Gesture","捏合距离","掌长",\.pinchDistance,0.035...0.10),
-        Dial("Gesture","扫动速度","掌长/s",\.sweepSpeed,0.20...3.0),
+        Dial("Gesture","挥掌启动距离","×",\.sweepSpeed,0.20...3.0),
         Dial("Mapping","横向灵敏度","×",\.sensitivityX,0.5...2), Dial("Mapping","纵向灵敏度","×",\.sensitivityY,0.5...2),
         Dial("Mapping","区域最大宽","画幅比",\.activeWidth,0.25...1), Dial("Mapping","区域最大高","画幅比",\.activeHeight,0.25...1),
         Dial("Mapping","水平偏移","画幅比",\.offsetX,-0.35...0.35), Dial("Mapping","垂直偏移","画幅比",\.offsetY,-0.35...0.35),

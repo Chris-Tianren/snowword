@@ -113,7 +113,10 @@ struct SnowfieldBrush {
         }
         let segment = local(b.x-a.x,b.y-a.y)
         let length2 = segment.x*segment.x+segment.y*segment.y
-        let strength = Float(1-exp(-travel/max(5,sqrt(abs(det))*0.36)))
+        // A confirmed wipe should flatten the snow even on a short sweep.
+        // Keep a soft fringe at the perimeter of the palm and each finger.
+        let strength = Float(max(0.97,1-exp(-travel/max(5,sqrt(abs(det))*0.36))))
+        var changed = false
         for row in top...bottom {
             let y = (Double(row)+0.5)/sy-a.y
             for col in left...right {
@@ -122,12 +125,19 @@ struct SnowfieldBrush {
                 let q = local((Double(col)+0.5)/sx-a.x,y)
                 let t = min(1,max(0,(q.x*segment.x+q.y*segment.y)/length2))
                 let dx = q.x-t*segment.x, dy = q.y-t*segment.y
-                let weight = Float(max(0,1-dx*dx-dy*dy))
-                heights[i] = Float16(Float(heights[i]) * (1-strength*weight*weight))
+                let weight = Float(min(1,max(0,(1-dx*dx-dy*dy)/0.45)))
+                guard weight > 0 else { continue }
+                let flattened = Float16(Float(heights[i]) * (1-strength*weight))
+                if heights[i] != flattened {
+                    heights[i] = flattened
+                    changed = true
+                }
             }
         }
-        dirtyRegion = dirtyRegion.union(CGRect(x: left,y: top,width: right-left+1,height: bottom-top+1))
-        return true
+        if changed {
+            dirtyRegion = dirtyRegion.union(CGRect(x: left,y: top,width: right-left+1,height: bottom-top+1))
+        }
+        return changed
     }
 
     mutating func clear() {

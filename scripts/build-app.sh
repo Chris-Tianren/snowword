@@ -12,8 +12,14 @@ case "$configuration" in
     ;;
 esac
 
-swift build --configuration "$configuration"
-binary_dir="$(swift build --configuration "$configuration" --show-bin-path)"
+build_args=(--configuration "$configuration")
+if [[ "$configuration" == debug ]]; then
+  # The Lab runs the same full-resolution brush loops as the shipped app.
+  # Keep debug controls and symbols, and leave the usual swift test build alone.
+  build_args+=(--scratch-path .build/packaged-dev -Xswiftc -O)
+fi
+swift build "${build_args[@]}"
+binary_dir="$(swift build "${build_args[@]}" --show-bin-path)"
 mkdir -p dist
 bundle_name=SnowWord
 if [[ "$configuration" == debug ]]; then bundle_name="SnowWord Dev"; fi
@@ -39,8 +45,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
   <key>CFBundleName</key><string>SnowWord</string>
   <key>CFBundleDisplayName</key><string>SnowWord</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.4.18</string>
-  <key>CFBundleVersion</key><string>23</string>
+  <key>CFBundleShortVersionString</key><string>0.4.19</string>
+  <key>CFBundleVersion</key><string>24</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSCameraUsageDescription</key><string>Air Drawing uses your camera to follow your hand on this Mac. Video is never saved or uploaded.</string>
   <key>LSUIElement</key><true/>
