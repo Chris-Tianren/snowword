@@ -25,6 +25,8 @@ mkdir -p "$app/Contents/MacOS" "$resources/Fonts"
 install -m 755 "$binary_dir/WordsIntoSnow" "$app/Contents/MacOS/WordsIntoSnow"
 install -m 644 Sources/WordsIntoSnow/Resources/Fonts/Caveat.ttf "$resources/Fonts/Caveat.ttf"
 install -m 644 Sources/WordsIntoSnow/Resources/Fonts/OFL-Caveat.txt "$resources/Fonts/OFL-Caveat.txt"
+install -m 644 Sources/WordsIntoSnow/Resources/Branding/SnowWord.icns "$resources/SnowWord.icns"
+install -m 644 Sources/WordsIntoSnow/Resources/Branding/SnowWordWordmark.png "$resources/SnowWordWordmark.png"
 install -m 644 LICENSE "$resources/LICENSE"
 
 cat > "$app/Contents/Info.plist" <<'PLIST'
@@ -36,6 +38,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
   <key>CFBundleIdentifier</key><string>app.wordsintosnow.desktop</string>
   <key>CFBundleName</key><string>SnowWord</string>
   <key>CFBundleDisplayName</key><string>SnowWord</string>
+  <key>CFBundleIconFile</key><string>SnowWord.icns</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.4.17</string>
   <key>CFBundleVersion</key><string>22</string>
