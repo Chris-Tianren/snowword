@@ -308,8 +308,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     private func updateFloor(on screen: NSScreen) {
         let local = screen.visibleFrame.offsetBy(dx: -screen.frame.minX, dy: -screen.frame.minY)
         let width = min(510, screen.frame.width * 0.56)
-        let simulated = CGRect(x: (screen.frame.width - width) / 2, y: 0,
-                               width: width, height: max(56, local.minY))
+        let simulated = CGRect(x: (screen.frame.width - width) / 2, y: 6,
+                               width: width, height: max(56, local.minY) - 6)
         scene?.setFloor(visibleFrame: local, dock: simulateDock ? simulated : dockSpan)
     }
 
@@ -329,9 +329,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
             return
         }
         let display = CGDisplayBounds(displayID.uint32Value)
+        let bottomInset = screen.visibleFrame.minY - screen.frame.minY
         dockScanPending = true
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            let geometry = DockGeometry.bottomSpan(dockPID: pid, display: display)
+            let geometry = DockGeometry.bottomSpan(dockPID: pid, display: display, bottomInset: bottomInset)
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.dockScanPending = false

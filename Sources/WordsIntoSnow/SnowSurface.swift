@@ -27,6 +27,58 @@ enum SnowClump: CaseIterable {
     }
 }
 
+struct DockSpill {
+    struct Piece {
+        let shape: SnowClump?
+        let area: CGFloat
+
+        var size: CGSize {
+            if let shape { return shape.fallSize(for: area) }
+            let width = min(4.4, max(2, sqrt(area) * 0.42))
+            return CGSize(width: width, height: width * 0.75)
+        }
+    }
+
+    private var mass: CGFloat = 0
+    private var age: CGFloat = 0
+
+    mutating func gather(_ amount: CGFloat, elapsed: CGFloat) -> CGFloat {
+        mass += amount
+        guard mass > 0 else { return 0 }
+        age += elapsed
+        // Combine the shoulder's slow release. Even if a whole ambient flake
+        // spills, its area is less than two grains' worth of visible discharge.
+        guard age >= 0.60, mass >= 58 else { return 0 }
+        let batch = mass
+        self = DockSpill()
+        return batch
+    }
+
+    static func pieces(for amount: CGFloat) -> [Piece] {
+        switch amount {
+        case ...8:
+            return []
+        case ..<115:
+            return [Piece(shape: nil, area: amount * 0.22)]
+        case ..<180:
+            return [Piece(shape: amount < 145 ? .round : .ledge, area: amount * 0.65)]
+        default:
+            let ball: SnowClump = Bool.random() ? .round : .oval
+            let block: SnowClump = Bool.random() ? .slab : .ledge
+            var pieces = [
+                Piece(shape: block, area: amount * 0.47),
+                Piece(shape: ball, area: amount * 0.28),
+                Piece(shape: nil, area: min(amount * 0.055, 70))
+            ]
+            if amount >= 360 {
+                pieces.append(Piece(shape: ball == .round ? .oval : .round, area: amount * 0.14))
+                pieces.append(Piece(shape: nil, area: 18))
+            }
+            return pieces
+        }
+    }
+}
+
 extension SnowMask {
     static let reliefPadding = 4
     static let letteringBevelWidth = 8.8

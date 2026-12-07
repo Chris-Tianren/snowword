@@ -30,7 +30,8 @@ final class Snowplow {
     func start() {
         guard let scene else { stop(); return }
         scene.prepareSnowplow()
-        trackX = display.width / 2
+        let span = scene.snowplowSpan
+        trackX = (span.lowerBound + span.upperBound) / 2
         if let frame = input?.beginSnowplow() {
             let saved = CGPoint(x: frame.midX - display.minX, y: frame.midY - display.minY)
             home = saved
@@ -134,7 +135,8 @@ final class Snowplow {
     private var turnPause: TimeInterval { passes == 1 ? 0.09 : 0.19 }
 
     private func beginPass(at now: TimeInterval) {
-        targetX = passes.isMultiple(of: 2) ? 0 : display.width
+        let span = scene?.snowplowSpan ?? 0...display.width
+        targetX = passes.isMultiple(of: 2) ? span.lowerBound : span.upperBound
         let pace: CGFloat
         switch passes {
         case 0: pace = 0.245
@@ -143,7 +145,7 @@ final class Snowplow {
         }
         let speed = max(120, min(510, display.width * pace))
         begin(.sweep, lasting: max(0.62, abs(targetX - trackX) / speed), at: now)
-        // The physical button stays inside the screen. Its sweep track extends to the edge.
+        // The sweep track reaches the edge even if the visual button stops short of it.
         origin.x = trackX
     }
 

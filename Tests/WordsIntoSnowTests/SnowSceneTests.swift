@@ -303,26 +303,112 @@ final class SnowSceneTests: XCTestCase {
         XCTAssertGreaterThan(scene.children.filter { $0.name == "impact-fragment" }.count, 1)
     }
 
+    func testDockItemFrameUsesTheReservedEdgeForTheTopOfTheGlass() {
+        let screen = CGRect(x: 0, y: 0, width: 1_512, height: 982)
+        let items = CGRect(x: 81, y: 918, width: 1_350, height: 53)
+        let dock = DockGeometry.spanForDockItems(items, in: screen, bottomInset: 64)
+        XCTAssertEqual(dock, CGRect(x: 76, y: 3, width: 1_360, height: 60))
+        let autoHidden = DockGeometry.spanForDockItems(items, in: screen, bottomInset: 4)
+        XCTAssertEqual(autoHidden?.maxY, 72)
+    }
+
     func testRoundedShelfAndNarrowDockHaveDifferentLocalSupports() {
         let screen = CGRect(x: 0, y: 0, width: 1_500, height: 960)
         XCTAssertNil(DockGeometry.localBottomSpan(screen, in: screen))
         let dock = DockGeometry.localBottomSpan(CGRect(x: 420, y: 899, width: 660, height: 60),
                                                 in: screen)
-        XCTAssertEqual(dock, CGRect(x: 420, y: 0, width: 660, height: 61))
+        XCTAssertEqual(dock, CGRect(x: 420, y: 1, width: 660, height: 60))
+        XCTAssertNil(DockGeometry.localBottomSpan(CGRect(x: 0, y: 899, width: 1_500, height: 60),
+                                                  in: screen))
         let pile = SnowPile()
-        pile.configure(CGRect(x: 0, y: 0, width: 1_500, height: 1),
-                       terrain: .dock(CGRect(x: 420, y: 0, width: 660, height: 61)))
+        let bounds = CGRect(x: 420, y: 1, width: 660, height: 60)
+        let radius = DockGeometry.cornerRadius(for: bounds)
+        pile.configure(CGRect(x: 420, y: 61, width: 660, height: 1), terrain: .dock(radius: radius))
         XCTAssertEqual(pile.support(at: 750), 61)
-        XCTAssertEqual(pile.support(at: 320), 0)
-        XCTAssertEqual(pile.support(at: 1_180), 0)
-        XCTAssertGreaterThan(pile.support(at: 375), 0)
-        XCTAssertLessThan(pile.support(at: 375), 61)
-        XCTAssertEqual(pile.support(at: 375), pile.support(at: 1_125), accuracy: 0.01)
-        XCTAssertLessThan(pile.support(at: 420) - pile.support(at: 419), 0.1)
+        XCTAssertNil(pile.surface(at: 419.9))
+        XCTAssertNil(pile.surface(at: 1_080.1))
+        XCTAssertEqual(pile.support(at: 420), 61 - radius, accuracy: 0.001)
+        XCTAssertEqual(pile.support(at: 420 + radius), 61, accuracy: 0.001)
+        XCTAssertGreaterThan(pile.support(at: 428), pile.support(at: 420))
+        XCTAssertLessThan(pile.support(at: 428), 61)
+        XCTAssertEqual(pile.support(at: 428), pile.support(at: 1_072), accuracy: 0.001)
+        pile.deposit(2_000, at: 420)
+        pile.animate(0.8)
+        XCTAssertEqual(pile.surface(at: 420), pile.support(at: 420))
+        XCTAssertGreaterThan(pile.surface(at: 430) ?? 0, pile.support(at: 430))
+        XCTAssertNil(pile.surface(at: 410))
         pile.configure(CGRect(x: 0, y: 100, width: 400, height: 1), terrain: .capsule(radius: 30))
         XCTAssertEqual(pile.support(at: 0), 70)
         XCTAssertEqual(pile.support(at: 200), 100)
         XCTAssertGreaterThan(pile.support(at: 15), 92)
+    }
+
+    func testDockDropsOffEdgeDepositsAndShedsSnowAtBothEnds() {
+        let pile = SnowPile()
+        let frame = CGRect(x: 420, y: 61, width: 660, height: 1)
+        pile.configure(CGRect(x: 0, y: 64, width: 1_500, height: 1))
+        pile.deposit(500, at: 42)
+        pile.deposit(500, at: 750)
+        let original = pile.snowArea
+        pile.configure(frame, terrain: .dock(radius: 17))
+        let retained = pile.snowArea
+        XCTAssertGreaterThan(retained, 0)
+        XCTAssertLessThan(retained, original)
+        pile.deposit(1_000, at: 419)
+        pile.deposit(1_000, at: 1_081)
+        XCTAssertEqual(pile.snowArea, retained)
+        pile.deposit(1_000, at: 425)
+        pile.deposit(1_000, at: 1_075)
+        let beforeSpill = pile.snowArea
+        let spill = pile.releaseOverflow(above: 45, elapsed: 1)
+        XCTAssertGreaterThan(spill.left, 0)
+        XCTAssertGreaterThan(spill.right, 0)
+        XCTAssertEqual(pile.snowArea + spill.left + spill.right, beforeSpill, accuracy: 0.001)
+        XCTAssertEqual(pile.collectTrack(from: 0, to: 390, radius: 24), 0)
+    }
+
+    func testOneAmbientFlakeDoesNotEmitRepeatedDockSpillParticles() {
+        var spill = DockSpill()
+        // The largest ambient flake contributes at most 12 × 12 × 0.76 square points.
+        let charges: [CGFloat] = [24, 21, 18, 16, 13, 10, 7, 0, 0, 0, 0, 0]
+        let batches = charges.map { spill.gather($0, elapsed: 0.16) }.filter { $0 > 0 }
+        XCTAssertEqual(batches.count, 1)
+        let pieces = batches.flatMap { DockSpill.pieces(for: $0) }
+        XCTAssertEqual(pieces.count, 1)
+        XCTAssertNil(pieces.first?.shape)
+    }
+
+    func testHeavyDockSpillIncludesABallABlockAndFineGrains() {
+        var spill = DockSpill()
+        let pile = SnowPile()
+        pile.configure(CGRect(x: 100, y: 63, width: 600, height: 1), terrain: .dock(radius: 16))
+        for _ in 0..<4 { pile.deposit(3_000, at: 107) }
+        let batches = (0..<4).map { _ in
+            let released = pile.releaseOverflow(above: 48, elapsed: 0.16)
+            pile.settle(maxStep: 3.1)
+            return spill.gather(released.left, elapsed: 0.16)
+        }.filter { $0 > 0 }
+        XCTAssertEqual(batches.count, 1)
+        let pieces = batches.flatMap { DockSpill.pieces(for: $0) }
+        XCTAssertTrue(pieces.contains { $0.shape == .round || $0.shape == .oval })
+        XCTAssertTrue(pieces.contains { $0.shape == .slab || $0.shape == .ledge })
+        XCTAssertTrue(pieces.contains { $0.shape == nil && $0.size.width < 5 })
+        XCTAssertGreaterThan(pieces.map { $0.size.width }.max() ?? 0, 12)
+        XCTAssertTrue(pieces.allSatisfy { $0.size.width <= 24 })
+    }
+
+    func testSnowplowUsesTheDockEdgesAndFallsBackToTheScreenEdges() {
+        let scene = SnowScene(size: CGSize(width: 1_500, height: 960))
+        let usable = CGRect(x: 0, y: 64, width: 1_500, height: 860)
+        let dock = CGRect(x: 420, y: 1, width: 660, height: 60)
+        scene.setFloor(visibleFrame: usable, dock: dock)
+        XCTAssertEqual(scene.snowplowSpan, 420...1_080)
+        XCTAssertEqual(scene.floorHeight(at: 419), 0)
+        XCTAssertEqual(scene.floorHeight(at: 1_081), 0)
+        XCTAssertEqual(scene.floorHeight(at: 750), 61)
+        scene.setFloor(visibleFrame: usable)
+        XCTAssertEqual(scene.snowplowSpan, 0...1_500)
+        XCTAssertEqual(scene.floorHeight(at: 419), 64)
     }
 
     func testHeavySnowCreatesALowBankWithoutReplacingTheCollider() throws {
