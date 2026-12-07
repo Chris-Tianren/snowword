@@ -1,6 +1,7 @@
 # SnowWord
 
-在雾玻璃里打下一行字，看它在桌面中央凝成雪。同一块雪字点三次，让命中的笔画裂开、松动、碎落，也可以按住划切，把玻璃上积的雪扫下去。
+你的城市下雪了吗？你怀念或者期望在冬季看到雪吗？让SnowWord帮助你体验大雪！
+打下一行字，看它在桌面中央凝成雪。同一块雪字点三次，让命中的笔画裂开、松动、碎落，也可以按住划切，把玻璃上积的雪扫下去。
 
 A small macOS desktop overlay that turns a handwritten line into breakable snow.
 
@@ -31,16 +32,7 @@ open "dist/SnowWord.app"
 
 物理效果使用二维近似。雪字厚度由柔和体积明暗表现，碎块的碰撞体使用简化凸轮廓。雪花与悬浮字的接触沿字形轮廓检测。第一版只在启动时鼠标所在的显示器上显示。无可用轮廓的彩色 emoji 会在输入时提示。动画和性能在不同 Mac 上会有差异。
 
-## Dev Mode
 
-Dev Mode 仅包含在调试构建中。从菜单栏退出正在运行的版本，再构建调试版：
-
-```sh
-./scripts/build-app.sh debug
-open "dist/SnowWord.app" --args --dev
-```
-
-使用 `--dev` 时，屏幕右上方会自动打开 `SnowWord · Test Panel`。可以还原初始状态、重播首启、载入双行例句、填充玻璃积雪、暂停或继续飘雪，以及模拟窄 Dock。关掉面板后，可从雪花菜单选择 `Show Test Panel`，或在应用有焦点时按 ⌘⇧D。普通模式不显示这些测试控件。
 
 ## Dock 跟随
 
@@ -50,7 +42,7 @@ open "dist/SnowWord.app" --args --dev
 
 源代码按 MIT 许可证分发。随包附带的 Caveat 字体仍用 [SIL OFL 1.1](Sources/WordsIntoSnow/Resources/Fonts/OFL-Caveat.txt)，发布时保留它的版权和授权文件。中文使用 macOS 自带的苹方或系统回退字体。
 
-菜单栏的 `About` 显示应用版本和自愿支持入口。点击 `☕ 支持我` 会在默认浏览器打开 [SnowWord 的爱发电页面](https://ifdian.net/a/tianrenzhang)。运行 `./scripts/build-app.sh` 打包后，点击 `☕ Support SnowWord` 会打开 [SnowWord 的 Ko-fi 页面](https://ko-fi.com/tianrenzhang)。打包时可通过 `SNOWWORD_SUPPORT_URL` 指定其他 HTTPS 链接。将其设为空字符串时，点击英文按钮会显示 `Support link coming soon`。
+菜单栏的 `About` 显示应用版本和自愿支持入口。点击 `☕ 支持我` 会在默认浏览器打开 [SnowWord 的爱发电页面](https://ifdian.net/a/tianrenzhang)。运行 `./scripts/build-app.sh` 打包后，点击 `☕ Support SnowWord` 会打开 [SnowWord 的 Ko-fi 页面](https://ko-fi.com/tianrenzhang)。打包时可通过 
 
 脚本生成当前构建架构的 `.app`，并使用本地临时签名。GitHub 可以先公开源码和上述构建步骤。若要发布供其他人直接下载的应用包，还需要独立处理 Developer ID 签名、公证和相应架构的验证。
 
