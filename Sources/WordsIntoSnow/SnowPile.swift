@@ -10,7 +10,12 @@ final class SnowPile {
     enum Terrain: Equatable {
         case flat
         case capsule(radius: CGFloat)
-        case dock(CGRect)
+        case dock(radius: CGFloat)
+
+        var isDock: Bool {
+            if case .dock = self { return true }
+            return false
+        }
     }
 
     let node = SKNode()
@@ -54,12 +59,23 @@ final class SnowPile {
         let previousStep = step
         let previous = heights
         let painted = visibleHeights
+        let stationarySnow = self.terrain.isDock || terrain.isDock
         self.terrain = terrain
         frame = newFrame
-        if previousFrame.width != frame.width {
+        if previousFrame.width != frame.width || (stationarySnow && previousFrame.minX != frame.minX) {
             let intervals = preserveColumns ? heights.count - 1 : max(1, Int(ceil(frame.width / 9)))
             step = max(1, frame.width / CGFloat(intervals))
             func resize(_ profile: [CGFloat]) -> [CGFloat] {
+                if stationarySnow {
+                    return (0...intervals).map { index in
+                        let x = frame.minX + CGFloat(index) * step
+                        guard x >= previousFrame.minX, x <= previousFrame.maxX else { return 0 }
+                        let offset = (x - previousFrame.minX) / previousStep
+                        let lower = min(profile.count - 2, Int(offset))
+                        let fraction = min(1, offset - CGFloat(lower))
+                        return profile[lower] * (1 - fraction) + profile[lower + 1] * fraction
+                    }
+                }
                 if preserveColumns { return profile.map { $0 * (previousStep / step) } }
                 let samples = (0...intervals).map { index in
                     let oldIndex = CGFloat(index) / CGFloat(intervals) * CGFloat(profile.count - 1)
@@ -132,21 +148,19 @@ final class SnowPile {
     func support(at x: CGFloat) -> CGFloat {
         switch terrain {
         case .flat: return baseY
-        case .dock(let bounds):
-            let rise = max(0, bounds.maxY - baseY)
-            let run = dockRampLength(for: rise)
-            let distance = max(0, bounds.minX - x, x - bounds.maxX)
-            let t = max(0, min(1, 1 - distance / run))
-            return baseY + rise * t * t * (3 - 2 * t)
-        case .capsule(let radius):
+        case .dock(let radius), .capsule(let radius):
             let edge = max(0, min(x - minX, maxX - x))
             let offset = max(0, radius - edge)
             return baseY - radius + sqrt(max(0, radius * radius - offset * offset))
         }
     }
 
+    func contains(x: CGFloat) -> Bool {
+        frame.width > 0 && x >= minX && x <= maxX
+    }
+
     func surface(at x: CGFloat) -> CGFloat? {
-        guard frame.width > 0, x >= minX, x <= maxX else { return nil }
+        guard contains(x: x) else { return nil }
         return support(at: x) + layerHeight(at: x)
     }
 
@@ -160,15 +174,24 @@ final class SnowPile {
         let index = min(heights.count - 2, max(0, Int(offset)))
         let fraction = max(0, min(1, offset - CGFloat(index)))
         let depth = visibleHeights[index] * (1 - fraction) + visibleHeights[index + 1] * fraction
-        guard case .capsule(let radius) = terrain, radius > 0 else { return depth }
-        // The coat thins down each rounded shoulder instead of ending in a vertical face.
-        let edgeDistance = max(0, min(x - minX, maxX - x))
-        let t = min(1, edgeDistance / min(14, radius * 0.52))
+        let edgeDistance: CGFloat
+        let taper: CGFloat
+        switch terrain {
+        case .capsule(let radius) where radius > 0:
+            edgeDistance = max(0, min(x - minX, maxX - x))
+            taper = min(14, radius * 0.52)
+        case .dock(let radius):
+            edgeDistance = max(0, min(x - minX, maxX - x))
+            taper = radius
+        default:
+            return depth
+        }
+        let t = min(1, edgeDistance / taper)
         return depth * t * t * (3 - 2 * t)
     }
 
     func deposit(_ area: CGFloat, at x: CGFloat) {
-        guard frame.width > 0, area > 0, area.isFinite else { return }
+        guard frame.width > 0, area > 0, area.isFinite, !terrain.isDock || contains(x: x) else { return }
         let center = column(at: x)
         let isShelf: Bool
         if case .capsule = terrain { isShelf = true } else { isShelf = false }
@@ -267,7 +290,7 @@ final class SnowPile {
         let horizontalMotion = end.x - start.x
         let distance = hypot(end.x - start.x, end.y - start.y)
         guard frame.width > 0, abs(horizontalMotion) > 0.2, radius > 0 else { return Push() }
-        guard min(start.y, end.y) - radius < baseY + (heights.max() ?? 0) + dockRise else { return Push() }
+        guard min(start.y, end.y) - radius < baseY + (heights.max() ?? 0) else { return Push() }
         let first = column(at: min(start.x, end.x) - radius)
         let last = column(at: max(start.x, end.x) + radius)
         let steps = max(1, Int(ceil(distance / max(4, radius * 0.45))))
@@ -336,11 +359,6 @@ final class SnowPile {
         let affected = min(first, bank.last ?? first)...max(last, bank.last ?? last)
         for _ in 0..<3 { settle(maxStep: 1.8, over: affected) }
         return Push(displaced: displaced)
-    }
-
-    private var dockRise: CGFloat {
-        if case .dock(let bounds) = terrain { return max(0, bounds.maxY - baseY) }
-        return 0
     }
 
     func sweep(from start: CGFloat, to end: CGFloat, reach: CGFloat = 18) -> CGFloat {
@@ -437,7 +455,10 @@ final class SnowPile {
     }
 
     func collectTrack(from start: CGFloat, to end: CGFloat, radius: CGFloat) -> CGFloat {
-        let range = column(at: min(start, end) - radius)...column(at: max(start, end) + radius)
+        let left = min(start, end) - radius
+        let right = max(start, end) + radius
+        guard right >= minX, left <= maxX else { return 0 }
+        let range = column(at: left)...column(at: right)
         var collected: CGFloat = 0
         for index in range {
             collected += heights[index] * step
@@ -457,8 +478,17 @@ final class SnowPile {
         guard frame.width > 0 else { return (0, 0) }
         var left: CGFloat = 0
         var right: CGFloat = 0
-        for index in heights.indices where heights[index] > height {
-            let amount = (heights[index] - height) * min(1, elapsed * 0.55)
+        for index in heights.indices {
+            var capacity = height
+            if case .dock(let radius) = terrain {
+                let distance = CGFloat(min(index, heights.count - 1 - index)) * step
+                capacity *= min(1, distance / radius)
+            }
+            let excess = heights[index] - capacity
+            guard excess > 0 else { continue }
+            // A loaded Dock shoulder lets go faster, while thin overflow still drifts away.
+            let rate = terrain.isDock ? 0.55 + min(1.5, excess / 12) : 0.55
+            let amount = excess * min(1, elapsed * rate)
             heights[index] -= amount
             if index < heights.count / 2 {
                 left += amount * step
@@ -486,19 +516,13 @@ final class SnowPile {
         dirty = false
         if rebuildBody {
             var columns = (0...((heights.count - 1) * 2)).map { minX + CGFloat($0) * step / 2 }
-            if case .dock(let bounds) = terrain {
-                let run = dockRampLength(for: bounds.maxY - baseY)
-                for turn in [bounds.minX, bounds.maxX] {
-                    columns += stride(from: turn - run, through: turn + run, by: 4).filter {
-                        $0 > minX && $0 < maxX
-                    }
+            if case .dock(let radius) = terrain {
+                for offset in stride(from: CGFloat(1), through: radius, by: 1) {
+                    columns.append(minX + offset)
+                    columns.append(maxX - offset)
                 }
-                var previous: CGFloat?
-                columns = columns.sorted().filter { x in
-                    guard previous.map({ x - $0 > 0.15 }) ?? true else { return false }
-                    previous = x
-                    return true
-                }
+                columns += [minX + radius, maxX - radius]
+                columns = Set(columns).sorted()
             }
 
             let surface = CGMutablePath()
@@ -519,10 +543,6 @@ final class SnowPile {
         let right = min(maxX, minX + CGFloat(last + 1) * step)
         paint.paint(from: left, through: right, base: support(at:), height: layerHeight(at:), foregroundGlass: foregroundGlass)
         paint.sprite.position = paint.sprite.position.offset(x: -node.position.x, y: -node.position.y)
-    }
-
-    private func dockRampLength(for rise: CGFloat) -> CGFloat {
-        min(112, max(38, rise * 1.58))
     }
 
     private func column(at x: CGFloat) -> Int {

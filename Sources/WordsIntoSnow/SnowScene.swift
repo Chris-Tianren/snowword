@@ -180,7 +180,9 @@ final class SnowScene: SKScene, SKPhysicsContactDelegate {
     private var shelfVisible: Bool { glassFrame != nil }
     private var compactShelf = false
     private var plowRecovery: CGFloat = 0
-    private var lastEdgeDischarge: TimeInterval = -.infinity
+    private var lastEdgeDischarge: [CGFloat: TimeInterval] = [:]
+    private var leftDockSpill = DockSpill()
+    private var rightDockSpill = DockSpill()
     private var dragSpillTime: TimeInterval = -.infinity
     private var acceptsHits = false
     private var collapsePending = false
@@ -256,7 +258,8 @@ final class SnowScene: SKScene, SKPhysicsContactDelegate {
         guard size.width > 1 else { return }
         sculpture.position = center
         if let dockSpan {
-            bottom.configure(Self.floorFrame(sceneSize: size, usable: nil), terrain: .dock(dockSpan))
+            let ledge = CGRect(x: dockSpan.minX, y: dockSpan.maxY, width: dockSpan.width, height: 1)
+            bottom.configure(ledge, terrain: .dock(radius: DockGeometry.cornerRadius(for: dockSpan)))
         } else {
             bottom.configure(Self.floorFrame(sceneSize: size, usable: visibleArea))
         }
@@ -265,6 +268,10 @@ final class SnowScene: SKScene, SKPhysicsContactDelegate {
     func setFloor(visibleFrame: CGRect, dock: CGRect? = nil) {
         guard visibleArea != visibleFrame || dockSpan != dock else { return }
         visibleArea = visibleFrame
+        if dockSpan != dock {
+            leftDockSpill = DockSpill()
+            rightDockSpill = DockSpill()
+        }
         dockSpan = dock
         layoutSurfaces()
     }
@@ -278,7 +285,11 @@ final class SnowScene: SKScene, SKPhysicsContactDelegate {
                       width: display.width, height: 1)
     }
 
-    func floorHeight(at x: CGFloat) -> CGFloat { bottom.support(at: x) }
+    var snowplowSpan: ClosedRange<CGFloat> { bottom.minX...bottom.maxX }
+
+    func floorHeight(at x: CGFloat) -> CGFloat {
+        bottom.contains(x: x) ? bottom.support(at: x) : 0
+    }
 
     func setShelf(frame: CGRect?, compact: Bool = false, pushing: Bool = false,
                   deforming: Bool = false) {
@@ -522,7 +533,9 @@ final class SnowScene: SKScene, SKPhysicsContactDelegate {
         introductionSnow = false
         pieces.removeAll()
         edgePowder.removeAllChildren()
-        lastEdgeDischarge = -.infinity
+        lastEdgeDischarge.removeAll()
+        leftDockSpill = DockSpill()
+        rightDockSpill = DockSpill()
         for fragment in fragments { fragment.sprite.removeFromParent() }
         fragments.removeAll()
         impactContacts.removeAll()
@@ -564,14 +577,41 @@ final class SnowScene: SKScene, SKPhysicsContactDelegate {
 
     private func showEdgeDischarge(_ amount: CGFloat, direction: CGFloat) {
         let now = ProcessInfo.processInfo.systemUptime
-        guard amount > 8, now - lastEdgeDischarge > 0.1, edgePowder.children.count < 8 else { return }
-        lastEdgeDischarge = now
+        let available = 8 - edgePowder.children.count
+        guard amount > 8, available > 0,
+              now - (lastEdgeDischarge[direction] ?? -.infinity) > 0.1 else { return }
+        lastEdgeDischarge[direction] = now
         let edge = direction > 0 ? bottom.maxX : bottom.minX
+        if dockSpan != nil {
+            let pieces = DockSpill.pieces(for: amount).prefix(available)
+            for (index, piece) in pieces.enumerated() {
+                let texture = piece.shape.flatMap { clumpTextures[$0]?.randomElement() } ?? flakeTextures.randomElement()
+                let sprite = SKSpriteNode(texture: texture, size: piece.size)
+                let x = edge - direction * CGFloat(1 + index % 3 * 3)
+                sprite.position = CGPoint(x: x, y: bottom.support(at: x) + piece.size.height * 0.35 + 1)
+                sprite.zRotation = .random(in: -0.35...0.35)
+                sprite.zPosition = 5
+                edgePowder.addChild(sprite)
+
+                let duration = piece.shape == nil ? 0.45 : 0.36
+                let travel = CGFloat.random(in: 10...20) + CGFloat(index * 3)
+                let outward = SKAction.moveBy(x: direction * travel, y: 0, duration: duration)
+                outward.timingMode = .easeOut
+                let fall = SKAction.moveBy(x: 0, y: piece.shape == nil ? -45 : -60, duration: duration)
+                fall.timingMode = .easeIn
+                let turn = SKAction.rotate(byAngle: direction * .random(in: 0.2...1.1), duration: duration)
+                let fade = SKAction.sequence([.wait(forDuration: duration * 0.45),
+                                              .fadeOut(withDuration: duration * 0.55)])
+                sprite.run(.sequence([.group([outward, fall, turn, fade]), .removeFromParent()]))
+            }
+            return
+        }
+
         let size = min(13, max(4, sqrt(amount) * 0.46))
-        for index in 0..<(amount > 32 ? 2 : 1) {
+        for index in 0..<min(available, amount > 32 ? 2 : 1) {
             let flake = SKSpriteNode(texture: flakeTextures.randomElement(),
                                      size: CGSize(width: size, height: size * 0.84))
-            let x = edge - direction * CGFloat(7 + index * 8)
+            let x = edge - direction * CGFloat(7 + index * 6)
             let y = bottom.surface(at: x) ?? bottom.baseY
             flake.position = CGPoint(x: x, y: y + CGFloat(3 + index * 4))
             flake.zPosition = 5
@@ -627,6 +667,8 @@ final class SnowScene: SKScene, SKPhysicsContactDelegate {
 
     func prepareSnowplow() {
         snowplowActive = true
+        leftDockSpill = DockSpill()
+        rightDockSpill = DockSpill()
         if !displayPaused, view?.isPaused == true {
             previousTime = nil
             view?.isPaused = false
@@ -734,7 +776,7 @@ final class SnowScene: SKScene, SKPhysicsContactDelegate {
             }
         }
         if !shelfVisible && !introductionSnow && !snowplowActive && snowRate < 0.05 && flakes.isEmpty && fragments.isEmpty &&
-            landings.isEmpty && !collapsePending && pieces.isEmpty &&
+            landings.isEmpty && edgePowder.children.isEmpty && !collapsePending && pieces.isEmpty &&
             !bottom.isMoving && !bottom.needsThinning(toward: bottomLimit) &&
             (snowfallEnabled || bottom.snowArea == 0) && plowLoad == 0 {
             bottom.refresh()
@@ -977,7 +1019,7 @@ final class SnowScene: SKScene, SKPhysicsContactDelegate {
             nextFlake += dt * snowRate
             if nextFlake >= 1 {
                 nextFlake -= .random(in: 0.45...1.55)
-                let x = CGFloat.random(in: bottom.minX...bottom.maxX)
+                let x = CGFloat.random(in: 0...size.width)
                 let form = FallingSnow.sample()
                 let diameter = CGFloat.random(in: form.diameter)
                 let grains = min(12, diameter)
@@ -1007,8 +1049,12 @@ final class SnowScene: SKScene, SKPhysicsContactDelegate {
                       old.y >= surface, next.y <= surface {
                 impact = (.pile(shelf), CGPoint(x: next.x, y: surface), flake.depositedArea)
             } else {
-                let floor = bottom.surface(at: next.x) ?? bottom.baseY
-                guard next.y <= floor else {
+                if next.y < -flake.sprite.size.height {
+                    recycleFlake(at: index)
+                    continue
+                }
+                guard let floor = bottom.surface(at: next.x), next.y <= floor,
+                      dockSpan == nil || old.y >= floor else {
                     flake.sprite.position = next
                     flakes[index] = flake
                     continue
@@ -1082,7 +1128,7 @@ final class SnowScene: SKScene, SKPhysicsContactDelegate {
             fragment.previousProbe = probe
             let upper = shelfVisible ? shelf.surface(at: point.x) : nil
             let onShelf = upper.map { lowerEdge >= $0 - 8 && lowerEdge <= $0 + 21 } ?? false
-            let nearBottom = lowerEdge <= (bottom.surface(at: point.x) ?? bottom.baseY) + 15
+            let nearBottom = bottom.surface(at: point.x).map { lowerEdge <= $0 + 15 } ?? false
             let resting = abs(speed.dy) < 31 && abs(speed.dx) < 36
             fragment.quiet = (onShelf || nearBottom) && resting ? fragment.quiet + dt : 0
             let terrainContact = impactContacts.removeValue(forKey: key)
@@ -1092,10 +1138,14 @@ final class SnowScene: SKScene, SKPhysicsContactDelegate {
             if let contact = terrainContact ?? snowContact, fragment.age > 0.04 {
                 absorb(fragment, at: contact.1, in: contact.0)
                 fragments.remove(at: index)
-            } else if fragment.quiet > 0.11 || point.y < bottom.baseY - 32 || fragment.age > 8 {
+            } else if fragment.quiet > 0.11 || point.y < (dockSpan == nil ? bottom.baseY : 0) - 32 || fragment.age > 8 {
                 let pile = onShelf ? shelf : bottom
-                let x = max(pile.minX, min(pile.maxX, point.x))
-                absorb(fragment, at: CGPoint(x: x, y: pile.surface(at: x) ?? pile.baseY), in: pile)
+                let x = dockSpan == nil ? max(pile.minX, min(pile.maxX, point.x)) : point.x
+                if let floor = pile.surface(at: x), dockSpan == nil || point.y >= floor - 15 {
+                    absorb(fragment, at: CGPoint(x: x, y: floor), in: pile)
+                } else {
+                    sprite.removeFromParent()
+                }
                 fragments.remove(at: index)
             } else {
                 fragments[index] = fragment
@@ -1227,6 +1277,11 @@ final class SnowScene: SKScene, SKPhysicsContactDelegate {
         pileClock += dt
         spillClock += dt
         guard pileClock >= 0.16 else { return }
+        if dockSpan != nil {
+            let spill = bottom.releaseOverflow(above: bottomLimit, elapsed: pileClock)
+            showEdgeDischarge(leftDockSpill.gather(spill.left, elapsed: pileClock), direction: -1)
+            showEdgeDischarge(rightDockSpill.gather(spill.right, elapsed: pileClock), direction: 1)
+        }
         bottom.thin(toward: bottomLimit, elapsed: pileClock)
         bottom.settle(maxStep: 3.1)
         bottom.refresh()
