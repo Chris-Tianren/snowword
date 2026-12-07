@@ -1,49 +1,38 @@
 # SnowWord
 
-你的城市下雪了吗？你怀念或者期望在冬季看到雪吗？让SnowWord帮助你体验大雪！
-打下一行字，看它在桌面中央凝成雪。同一块雪字点三次，让命中的笔画裂开、松动、碎落，也可以按住划切，把玻璃上积的雪扫下去。
+**English** · [简体中文](README.zh-CN.md)
 
-A small macOS desktop overlay that turns a handwritten line into breakable snow.
+Has it snowed where you live yet? Do you miss the snow, or are you still waiting for the first snowfall?
 
-## 本机运行
+Let it snow on your Mac. Type a name, a few words, or just “snow.” Press Return and watch your words take shape in snow right on your desktop.
 
-需要 macOS 13 或更新版本，以及带 Swift 5.10 或更新版本的 Xcode 工具链。项目使用 Swift Package Manager，运行时无网络依赖。
+[Download SnowWord for Mac with Apple silicon](https://github.com/Chris-Tianren/snowword/releases/latest)
+
+## Play in the snow
+
+- **Crack it.** Click once to leave a thin crack. Click the same piece again to deepen it. On the third click, the stroke you hit breaks and falls.
+- **Slice it.** Click and drag through a snow letter to cut it. Want all the letters to fall at once? Click the little hammer.
+- **Sweep it.** Snow settles on the frosted glass. Brush it over the rounded edge and watch it tumble down.
+
+Or just watch it snow. Press Esc to tuck away the input. Click the snowflake when you’re ready to pick up where you left off.
+
+## Run on your Mac
+
+SnowWord is free to use and runs offline. It supports macOS 13 and later.
+
+To build from source, you’ll need Swift 5.10 or later. From the project folder, run:
 
 ```sh
-swift test
 ./scripts/build-app.sh
 open "dist/SnowWord.app"
 ```
 
-开发时也可以用 Xcode 打开 `Package.swift`，运行 `WordsIntoSnow` scheme。应用入口是菜单栏右上角的雪花。第一项 `Hide SnowWord Overlay` 会暂停并收起桌面效果，`Show SnowWord Overlay` 会恢复。`Hide word input` 收起输入控件，`Show word input` 重新打开。按 Esc 会把输入框缩成迷你按钮并保留草稿。选择 `Quit SnowWord` 退出，输入框有焦点时也可按 ⌘Q。
+The first time you open SnowWord, its name slowly appears in snow. Knock the letters down to start typing. Use the snowflake in the menu bar to turn off snowfall, clear the snow, or quit.
 
-`Turn Snowfall Off` 停止产生新雪，空中的雪会照常落下，积雪会在 60 秒内逐渐消融。`Turn Snowfall On` 恢复下雪。选择 `Clear Snow` 后，迷你按钮沿弧线跳到屏幕底部中央，先向左推雪，再小跳掉头向右。长程推雪中段会放慢，接近另一端时再加速，扫完回到原位。桌面没有迷你按钮时，会临时出现一枚玻璃雪花来扫雪。
+## Buy me a coffee
 
-## 手动验收
+If you enjoy having a little snow on your desktop, you can buy me a coffee from **About** in the snowflake menu. [Ko-fi](https://ko-fi.com/tianrenzhang) · [爱发电](https://ifdian.net/a/tianrenzhang)
 
-首次启动时，桌面逐渐开始飘雪，中央的 `SnowWord` 用约 5.5 秒渐显。带冷蓝光晕的圆角指针轻闪，尖端落在 `d` 的上杆里。敲碎全部文字后才出现输入框。可在 Dev Mode 选择 `First Launch Preview` 重播。
+SnowWord is licensed under [MIT](LICENSE). The bundled Caveat font is licensed under the [SIL Open Font License 1.1](Sources/WordsIntoSnow/Resources/Fonts/OFL-Caveat.txt).
 
-1. **启动和输入。** 鼠标放在要测试的显示器上，启动应用。胶囊形磨砂框应在从可用桌面底部往上约五分之一处，在支持液态玻璃的 macOS 上，输入框和迷你按钮都保留液态玻璃，背后叠一层轻微的模糊。几秒内开始落雪，有底部 Dock 时，地面积雪应出现在 Dock 上沿。若系统能提供实际宽度，积雪应沿两段缓坡接回屏幕边缘。也可以用 Dev Mode 的「Simulate Narrow Dock」验收。换到浅色桌面再看一次，确认雪花、雪字和积雪带有很淡的冷蓝边缘，主体仍是雪白色。打字之前点桌面空白处或试试底下的应用，确认空白区域可穿透。
-2. **成雪。** 输入 `Snowfall melt` 后回车，应是一词一行，整体位于玻璃与屏幕上沿的中间。让字悬一会儿，经过字形的飘雪会在上缘留下薄霜。另试几个长词，确认会优先在单词间换行，最多四行。输入时，右侧叉号可清空草稿。回车后，一道冷蓝到淡紫的渐变从左到右扫过 `Here comes snow magic!`。雪字用 2 秒淡入，完全显形后玻璃条才向右收成单独的小锤子。叉号的圆形底在悬停时显示，小锤子始终保留液态玻璃底。可拖动小锤子，也可点它让整段雪字落下。输入时，悬停后玻璃边缘会拉长，积雪沿圆肩一起变形，小冰珠分离后逐渐放大。鼠标进入冰珠时轻弹一次，并显示用途提示。点冰珠、点桌面或切换应用后，雪花默认停在右下角。拖动松手只会停靠到左、右或下边缘。无论雪花停在哪一侧，点击都会在默认位置展开输入框，展开后仍可拖动。试试中文输入法选字、只输空格，再输入 51 个字符，确认整段草稿与下方英文提示显示为同样的冷玫瑰红。删回 50 个字符时恢复正常颜色，按 Esc 仍可保留草稿。
-3. **击碎。** 先点一个字，再点一次看裂纹加深。点中合适的窄笔画时会松动并掉小雪屑。第三次点同一个连通的雪字，命中字母沿落点附近裂开。相连的邻字可以整块被带下，有空隙的字母继续悬着。试试同一词里的两个 `l` 各点三次，再试已经连起来的 `me`。整块雪字应该到落地才留下裂痕，然后略微压实、沉进雪堆。所有文字都拆掉后，当前应用有焦点时会展开空白输入框。切到其他应用时，锤子会变回可点开的雪花按钮。
-4. **划切。** 再输入 `TTT o 8`。从 `T` 的横笔上按住，向下拖到笔画外，切下来的短端应掉落。把 `o` 的环只划开一处应留下缺口。切过字间空隙不会中断这一划，拖切也不会提前触发第三次点击。
-5. **连笔、扫雪和透传。** 对比输入 `snowfall melt` 和 `S N O W`，确认小写词内出现自然的窄连接，空格仍然断开。 让碎块多落几次在玻璃上。直接在雪堆上按住，沿玻璃顶边往外拖，雪应该顺着手势向前摊开，沿胶囊圆肩越过边缘时掉下紧凑的雪块。连续填充几次再重扫，确认大团会分成几块圆团或短椭圆块。把鼠标停在迷你按钮上，看按钮和它承托的积雪一起变形。再把按钮贴着底部雪堆左右拖动，雪应该向前摊开成低矮雪沿，只盖住按钮的下缘，推至左或右边缘时离开屏幕。小量积雪抖落时应只有细小雪屑。玻璃之外的空白区域和底部雪堆仍允许点击底下的应用。
-6. **连续运行。** 反复提交长句并等待底部积雪变厚。观察落雪是否略微压实并沉进雪层，重击时雪堆是否向两侧增宽且无回弹。等待雪堆逐渐变薄，确认输入和桌面点击依然响应。碎落时切到其他应用，确认输入恢复时不会抢键盘焦点。性能可在活动监视器中分别查看单独飘雪时和连续碎落时的 CPU 与内存。
-
-物理效果使用二维近似。雪字厚度由柔和体积明暗表现，碎块的碰撞体使用简化凸轮廓。雪花与悬浮字的接触沿字形轮廓检测。第一版只在启动时鼠标所在的显示器上显示。无可用轮廓的彩色 emoji 会在输入时提示。动画和性能在不同 Mac 上会有差异。
-
-
-
-## Dock 跟随
-
-应用定期读取 `NSScreen.visibleFrame`。公开窗口元数据能提供窄 Dock 边界时，应用在 Dock 覆盖范围内抬高积雪，两端用缓坡接回屏幕边缘。如果系统已经授权辅助功能，也可尝试读取 Dock 图标区域的几何。应用自身不请求录屏或辅助功能权限，也不读取窗口标题。系统只返回整屏 Dock 承载窗口、又取不到图标区域时，使用整个可用区域的下沿作为保底。Dock 隐藏时的窄唤出带不计为实际雪台。Dev Mode 的Simulate Narrow Dock 可独立验收两侧落雪。
-
-## 发布
-
-源代码按 MIT 许可证分发。随包附带的 Caveat 字体仍用 [SIL OFL 1.1](Sources/WordsIntoSnow/Resources/Fonts/OFL-Caveat.txt)，发布时保留它的版权和授权文件。中文使用 macOS 自带的苹方或系统回退字体。
-
-菜单栏的 `About` 显示应用版本和自愿支持入口。点击 `☕ 支持我` 会在默认浏览器打开 [SnowWord 的爱发电页面](https://ifdian.net/a/tianrenzhang)。运行 `./scripts/build-app.sh` 打包后，点击 `☕ Support SnowWord` 会打开 [SnowWord 的 Ko-fi 页面](https://ko-fi.com/tianrenzhang)。打包时可通过 
-
-脚本生成当前构建架构的 `.app`，并使用本地临时签名。GitHub 可以先公开源码和上述构建步骤。若要发布供其他人直接下载的应用包，还需要独立处理 Developer ID 签名、公证和相应架构的验证。
-
-音效接入点是 [`SnowScene.eventHandler`](Sources/WordsIntoSnow/SnowScene.swift)。场景会发出裂开、松动、切断、碎落、着陆和扫雪事件。产品交互规格见 [zihuaxue.md](zihuaxue.md)。
+[Development notes](DEVELOPMENT.md)
