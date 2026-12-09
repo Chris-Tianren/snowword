@@ -16,9 +16,25 @@ final class ExperienceModeController {
     private var material: SnowfieldMaterial?
     private var window: SnowfieldWindow?
     private var exitRequested = false
+    private var permissionReturnStartedAt: TimeInterval?
 
     var awaitingCameraPermission: Bool { window?.air.awaitingPermission == true }
-    func becameActive() { window?.air.becameActive() }
+    func becameActive() {
+        permissionReturnStartedAt = nil
+        window?.air.becameActive()
+    }
+
+    func recoverAfterCameraPermission(isAppActive: Bool, now: TimeInterval) {
+        guard let window, !isAppActive, !window.air.waitingForCameraConsent else {
+            permissionReturnStartedAt = nil
+            return
+        }
+        // macOS may close the prompt without reactivating SnowWord. Give
+        // activation a chance before restoring the paused desktop underneath.
+        let startedAt = permissionReturnStartedAt ?? now
+        permissionReturnStartedAt = startedAt
+        if now - startedAt >= 1 { dismiss() }
+    }
     func mouseDidTakeOver() { window?.air.mouseDidTakeOver() }
 
     func enter(on screen: NSScreen, devMode: Bool = false) throws {
@@ -74,6 +90,7 @@ final class ExperienceModeController {
         guard let window else { return }
         self.window = nil
         exitRequested = false
+        permissionReturnStartedAt = nil
         window.setInteractive(false)
         window.canvas.tearDown()
         window.orderOut(nil)

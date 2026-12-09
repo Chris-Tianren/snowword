@@ -1175,11 +1175,13 @@ final class AirDrawingTests: XCTestCase {
         status = .notDetermined
         clickCamera()
         XCTAssertTrue(view.awaitingPermission)
+        XCTAssertTrue(view.waitingForCameraConsent)
         status = .authorized
         canStart = false
         deliver(true)
         XCTAssertEqual(camera.starts,2)
         XCTAssertTrue(view.awaitingPermission)
+        XCTAssertFalse(view.waitingForCameraConsent)
         canStart = true
         view.becameActive()
         XCTAssertEqual(camera.starts,3)

@@ -98,6 +98,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         installMonitors()
         dockTimer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in
             guard let self else { return }
+            if !self.experience.isDesktop {
+                self.experience.recoverAfterCameraPermission(isAppActive: NSApp.isActive,
+                    now: ProcessInfo.processInfo.systemUptime)
+            }
             if self.experience.isDesktop, !self.overlayHidden, !self.displaySuspended {
                 self.scene?.recoverRendering()
             }

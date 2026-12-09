@@ -147,6 +147,13 @@ final class AirInputView: NSView {
     private enum Phase { case idle, guide, authorizing, settings, capturing }
     private var phase = Phase.idle
     var awaitingPermission: Bool { phase == .authorizing || phase == .settings }
+    var waitingForCameraConsent: Bool {
+        switch phase {
+        case .authorizing: return !awaitingActivation
+        case .settings: return access.status() != .authorized
+        default: return false
+        }
+    }
     private weak var canvas: SnowfieldCanvas?
     private let access: AirCameraAccess
     private let preferences: UserDefaults
