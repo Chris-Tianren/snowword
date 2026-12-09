@@ -11,6 +11,7 @@ final class StatusPanel: NSObject, NSPopoverDelegate {
         var canToggleInput = false
         var snowfall = true
         var canClearSnow = true
+        var canSetUpDockSnow = false
 #if DEBUG
         var developer = false
         var simulatesDock = false
@@ -18,7 +19,7 @@ final class StatusPanel: NSObject, NSPopoverDelegate {
     }
 
     enum Action {
-        case desktop, snowfield, overlay, input, snowfall, clearSnow, about, quit
+        case desktop, snowfield, overlay, input, snowfall, clearSnow, dockAccess, about, quit
 #if DEBUG
         case showDevPanel, reset, introduction, example, fillShelf, simulateDock
 #endif
@@ -136,6 +137,9 @@ private struct StatusPanelContent: View {
                     .disabled(!model.state.desktop)
                 row("Clear Snow", icon: "wind", action: .clearSnow)
                     .disabled(!model.state.canClearSnow)
+                if model.state.canSetUpDockSnow {
+                    row("Set Up Dock Snow", icon: "dock.rectangle", action: .dockAccess)
+                }
             }
 #if DEBUG
             if model.state.developer {

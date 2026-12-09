@@ -76,11 +76,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         experience.onStateChanged = { [weak self] in self?.updateStatusControls() }
         experience.onSuspendDesktop = { [weak self] in self?.suspendDesktopForSnowfield() }
         experience.onRestoreDesktop = { [weak self] in self?.restoreDesktopFromSnowfield(focus: $0) }
-#if DEBUG
-        if devMode {
-            input.enableMiniActions { [weak self] in self?.toggleSnowfield() }
-        }
-#endif
+        input.enableMiniActions { [weak self] in self?.toggleSnowfield() }
         input.onValidate = { [weak self] in self?.validateDraft($0) }
         input.onSubmit = { [weak self] text in self?.submit(text) }
         input.onHammerShelf = { [weak self] in self?.scene?.shatterAll() }
@@ -125,7 +121,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidBecomeActive(_ notification: Notification) {
         statusPanel.focusIfShown()
         experience.becameActive()
-        if awaitingIntroductionDock { inspectDock(force: true) }
+        if awaitingIntroductionDock || dockPermissionPanel?.isVisible == true { inspectDock(force: true) }
     }
 
     func applicationDidResignActive(_ notification: Notification) {
@@ -214,6 +210,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         case .input: toggleEntry()
         case .snowfall: toggleSnowfall()
         case .clearSnow: clearSnow()
+        case .dockAccess: showDockAccess()
         case .about: showAbout()
         case .quit: NSApp.terminate(nil)
 #if DEBUG
@@ -393,7 +390,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             .first?.processIdentifier else {
             dockSpan = nil
             updateFloor(on: screen)
-            advanceDockIntroduction(on: screen)
+            updateDockAccess(on: screen)
             return
         }
         let display = CGDisplayBounds(displayID.uint32Value)
@@ -409,29 +406,62 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.dockSpan = geometry
                 if self.experience.isDesktop {
                     self.updateFloor(on: screen)
-                    self.advanceDockIntroduction(on: screen)
+                    self.updateDockAccess(on: screen)
                 }
             }
         }
     }
 
-    private func advanceDockIntroduction(on screen: NSScreen) {
-        guard awaitingIntroductionDock, !overlayHidden, !displaySuspended else { return }
-        let bottomInset = screen.visibleFrame.minY - screen.frame.minY
-        if dockSpan != nil || bottomInset < DockGeometry.minimumReservedHeight {
-            finishIntroduction()
-            return
+    private func needsDockGeometry(on screen: NSScreen) -> Bool {
+        dockSpan == nil && screen.visibleFrame.minY - screen.frame.minY >= DockGeometry.minimumReservedHeight
+    }
+
+    private func updateDockAccess(on screen: NSScreen) {
+        guard !overlayHidden, !displaySuspended else { return }
+        if !needsDockGeometry(on: screen) {
+            if awaitingIntroductionDock {
+                finishIntroduction()
+            } else {
+                dismissDockAccess()
+            }
+        } else if awaitingIntroductionDock {
+            presentDockAccess(on: screen)
+        } else if let dockPermissionPanel, dockPermissionPanel.isVisible {
+            dockPermissionPanel.update(authorized: AXIsProcessTrusted())
         }
+        if statusPanel.isShown { updateStatusControls() }
+    }
+
+    private func showDockAccess() {
+        guard experience.isDesktop, !overlayHidden, !displaySuspended,
+              let screen = overlay?.screen ?? NSScreen.main, needsDockGeometry(on: screen) else { return }
+        presentDockAccess(on: screen)
+        inspectDock(force: true)
+    }
+
+    private func presentDockAccess(on screen: NSScreen) {
         let panel: DockPermissionPanel
         if let existing = dockPermissionPanel {
             panel = existing
         } else {
             panel = DockPermissionPanel()
-            panel.onContinue = { [weak self] in self?.finishIntroduction() }
+            panel.onContinue = { [weak self] in
+                guard let self else { return }
+                if self.awaitingIntroductionDock {
+                    self.finishIntroduction()
+                } else {
+                    self.dismissDockAccess()
+                }
+            }
             dockPermissionPanel = panel
         }
         panel.update(authorized: AXIsProcessTrusted())
         if !panel.isVisible { panel.present(on: screen) }
+    }
+
+    private func dismissDockAccess() {
+        dockPermissionPanel?.orderOut(nil)
+        dockPermissionPanel = nil
     }
 
     private func finishIntroduction() {
@@ -450,8 +480,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func clearDockIntroduction() {
         awaitingIntroductionDock = false
-        dockPermissionPanel?.orderOut(nil)
-        dockPermissionPanel = nil
+        dismissDockAccess()
     }
 
     private func updateShelf(frame: CGRect, motion: InputPanel.SurfaceMotion = .placement) {
@@ -581,6 +610,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         state.canToggleInput = canToggleEntry
         state.snowfall = scene?.snowfallEnabled ?? true
         state.canClearSnow = desktop && snowplow == nil && !displaySuspended
+        if desktop, !overlayHidden, !displaySuspended, !simulateDock,
+           let screen = overlay?.screen ?? NSScreen.main {
+            state.canSetUpDockSnow = needsDockGeometry(on: screen)
+        }
 #if DEBUG
         state.developer = devMode
         state.simulatesDock = simulateDock
