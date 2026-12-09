@@ -46,9 +46,9 @@ struct DockSpill {
         mass += amount
         guard mass > 0 else { return 0 }
         age += elapsed
-        // Combine the shoulder's slow release. Even if a whole ambient flake
-        // spills, its area is less than two grains' worth of visible discharge.
-        guard age >= 0.60, mass >= 58 else { return 0 }
+        // Gather scattered grains before releasing a small clump. A loaded
+        // edge breaks away sooner, while a dusting can wait for more snow.
+        guard (mass >= 170 && age >= 0.48) || (mass >= 48 && age >= 1.25) else { return 0 }
         let batch = mass
         self = DockSpill()
         return batch
@@ -58,15 +58,17 @@ struct DockSpill {
         switch amount {
         case ...8:
             return []
-        case ..<115:
+        case ..<75:
             return [Piece(shape: nil, area: amount * 0.22)]
-        case ..<180:
-            return [Piece(shape: amount < 145 ? .round : .ledge, area: amount * 0.65)]
+        case ..<170:
+            let shape: SnowClump = amount < 115 ? .round : .oval
+            return [Piece(shape: shape, area: amount * 0.68),
+                    Piece(shape: nil, area: amount * 0.09)]
         default:
             let ball: SnowClump = Bool.random() ? .round : .oval
             let block: SnowClump = Bool.random() ? .slab : .ledge
             var pieces = [
-                Piece(shape: block, area: amount * 0.47),
+                Piece(shape: block, area: amount * (amount >= 360 ? 0.49 : 0.64)),
                 Piece(shape: ball, area: amount * 0.28),
                 Piece(shape: nil, area: min(amount * 0.055, 70))
             ]

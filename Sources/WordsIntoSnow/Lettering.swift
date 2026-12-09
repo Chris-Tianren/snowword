@@ -24,6 +24,7 @@ struct SnowWord {
 struct Lettering {
     static let maximumCharacters = 50
     static let maximumRows = 4
+    static let introductionTitle = "SnowWord"
     private static let minimumFontSize: CGFloat = 36
 
     private struct Layout {
@@ -70,7 +71,8 @@ struct Lettering {
         _ = try plan(for: rawText, available: available, heightLimit: heightLimit)
     }
 
-    private func plan(for rawText: String, available: CGSize, heightLimit: CGFloat) throws -> Layout {
+    private func plan(for rawText: String, available: CGSize, heightLimit: CGFloat,
+                      introduction: Bool = false) throws -> Layout {
         let text = try Self.checkedText(rawText)
         guard let caveat else { throw SubmissionError.fontMissing }
         let size: CGFloat = 244
@@ -83,7 +85,7 @@ struct Lettering {
         let rowLimit = min(486, available.height * 0.55, heightLimit)
         guard columnLimit > 1, rowLimit > 0 else { throw SubmissionError.tooWide }
 
-        func words(in token: Substring) throws -> [Word] {
+        func words(in token: Substring, glyphOffset: Int = 0) throws -> [Word] {
             let string = String(token)
             let value = NSAttributedString(string: string, attributes: attributes)
             let line = CTLineCreateWithAttributedString(value)
@@ -109,17 +111,25 @@ struct Lettering {
             }
             return try chunks.map { chunk in
                 let line = CTLineCreateWithAttributedString(NSAttributedString(string: chunk, attributes: attributes))
-                let outlines = joinedPaths(try paths(for: line, text: chunk), size: size)
+                let outlines = joinedPaths(try paths(for: line, text: chunk), size: size,
+                                           introduction: introduction, glyphOffset: glyphOffset)
                 let bounds = outlines.reduce(CGRect.null) { $0.union($1.path.boundingBoxOfPath) }
                 guard !bounds.isNull else { throw SubmissionError.unsupported }
                 return Word(paths: outlines, bounds: bounds)
             }
         }
 
-        let explicit = try text.split(whereSeparator: \.isNewline).map {
-            try $0.split(whereSeparator: \.isWhitespace).flatMap(words(in:))
+        let explicit: [[Word]]
+        if introduction {
+            let first = try words(in: text.prefix(4))
+            let second = try words(in: text.dropFirst(4), glyphOffset: 4)
+            explicit = [first + second]
+        } else {
+            explicit = try text.split(whereSeparator: \.isNewline).map { row in
+                try row.split(whereSeparator: \.isWhitespace).flatMap { try words(in: $0) }
+            }
         }
-        let wordGap = size * 0.22
+        let wordGap = size * (introduction ? 0.082 : 0.22)
         let verticalGap = size * 0.17
         func layout(_ rows: [[Word]]) -> Layout {
             let rowBounds = rows.map { $0.reduce(CGRect.null) { $0.union($1.bounds) } }
@@ -131,7 +141,7 @@ struct Lettering {
         }
 
         var best = layout(explicit)
-        if explicit.count == 1, let line = explicit.first, line.count > 1,
+        if !introduction, explicit.count == 1, let line = explicit.first, line.count > 1,
            line.count == 2 || Self.rowWidth(line, gap: wordGap) > columnLimit {
             best = layout(Self.balanced(line, into: 2, gap: wordGap))
             let maximumRows = min(Self.maximumRows, line.count)
@@ -192,7 +202,15 @@ struct Lettering {
     }
 
     func makeLayout(for rawText: String, available: CGSize, heightLimit: CGFloat = .infinity) throws -> [SnowWord] {
-        let plan = try self.plan(for: rawText, available: available, heightLimit: heightLimit)
+        place(try plan(for: rawText, available: available, heightLimit: heightLimit))
+    }
+
+    func makeIntroduction(available: CGSize, heightLimit: CGFloat = .infinity) throws -> [SnowWord] {
+        place(try plan(for: Self.introductionTitle, available: available, heightLimit: heightLimit,
+                       introduction: true))
+    }
+
+    private func place(_ plan: Layout) -> [SnowWord] {
         let rows = plan.rows
         let rowBounds = plan.rowBounds
         let totalHeight = plan.totalHeight
@@ -222,21 +240,22 @@ struct Lettering {
         return result
     }
 
-    private func joinedPaths(_ glyphs: [Glyph], size: CGFloat) -> [SnowMask.Outline] {
+    private func joinedPaths(_ glyphs: [Glyph], size: CGFloat, introduction: Bool,
+                             glyphOffset: Int) -> [SnowMask.Outline] {
         var joins: [SnowMask.Outline] = []
         var outlines: [SnowMask.Outline] = []
         var previous: Glyph?
         var shift: CGFloat = 0
         for original in glyphs {
             var glyph = original
-            let owner = UInt8(clamping: original.range.location + 1)
+            let owner = UInt8(clamping: glyphOffset + original.range.location + 1)
             glyph.path = translated(glyph.path, by: shift)
-            if let previous, canJoin(previous, glyph) {
+            if let previous, introduction || canJoin(previous, glyph) {
                 let availableGap = glyph.path.boundingBoxOfPath.minX - previous.path.boundingBoxOfPath.maxX
                 let adjustment = min(size * 0.043, max(0, availableGap - size * 0.014))
                 shift -= adjustment
                 glyph.path = translated(glyph.path, by: -adjustment)
-                if let bridge = join(from: previous, to: glyph, size: size) {
+                if let bridge = join(from: previous, to: glyph, size: size, introduction: introduction) {
                     // Paint the bridge first so a letter owns its overlapping edge.
                     joins.append(SnowMask.Outline(path: bridge, glyph: owner))
                 }
@@ -285,10 +304,10 @@ struct Lettering {
         }
     }
 
-    private func join(from left: Glyph, to right: Glyph, size: CGFloat) -> CGPath? {
+    private func join(from left: Glyph, to right: Glyph, size: CGFloat, introduction: Bool) -> CGPath? {
         let pair = String([left.character, right.character])
         let penLifts = ["ll", "lt", "tt", "wf", "st", "ow"]
-        guard !penLifts.contains(pair), !"fgjpqy".contains(left.character) else { return nil }
+        guard introduction || (!penLifts.contains(pair) && !"fgjpqy".contains(left.character)) else { return nil }
 
         let exit = endpoints(of: left.path, fromRight: true, size: size)
         let entry = endpoints(of: right.path, fromRight: false, size: size)
@@ -299,7 +318,8 @@ struct Lettering {
             for b in entry {
                 let gap = b.x - a.x
                 let rise = b.y - a.y
-                guard gap > 1, gap <= size * 0.136, abs(rise) <= size * 0.132 else { continue }
+                guard gap > 1, gap <= size * (introduction ? 0.22 : 0.136),
+                      abs(rise) <= size * (introduction ? 0.24 : 0.132) else { continue }
                 let fromTerminal = abs(a.y - size * out.height) + abs(b.y - size * into.height)
                 let distance = gap * 0.76 + abs(rise) * 0.55 + fromTerminal * 1.35
                 if distance < (best?.2 ?? .infinity) { best = (a, b, distance) }
@@ -309,7 +329,7 @@ struct Lettering {
         let gap = end.x - start.x
         let control1 = start.offset(x: gap * 0.38, y: gap * 0.26 * out.slope)
         let control2 = end.offset(x: -gap * 0.30, y: -gap * 0.40 * into.slope)
-        let radius = max(1.2, size * 0.0104)
+        let radius = max(1.2, size * (introduction ? 0.016 : 0.0104))
         let samples = (0...12).map { index -> (CGPoint, CGFloat) in
             let t = CGFloat(index) / 12
             let u = 1 - t

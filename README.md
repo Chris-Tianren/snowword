@@ -16,6 +16,10 @@ Let it snow on your Mac. Type a name, a few words, or just “snow.” Press Ret
 
 Or just watch it snow. Press Esc to tuck away the input. Click the snowflake when you’re ready to pick up where you left off.
 
+## Write in Snowfield
+
+Choose **Enter Snowfield** from the snowflake menu. Drag with your mouse to write in the snow, or enable the camera to write by pinching your thumb and index finger together. Sweep an open palm to erase. Camera processing stays on your Mac. Press Esc to return to the desktop snow.
+
 ## Run on your Mac
 
 SnowWord is free to use and runs offline. It supports macOS 13 and later.

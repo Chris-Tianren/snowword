@@ -46,9 +46,8 @@ enum GlassEdge {
         return CGRect(origin: CGPoint(x: x, y: y), size: size)
     }
 
-    static func bottomRight(size: CGSize, in display: CGRect) -> CGRect {
-        place(size: size, around: CGPoint(x: display.maxX - clearance - size.width / 2, y: display.minY),
-              in: display, edge: .bottom)
+    static func defaultMiniCenter(size: CGSize, in usableFrame: CGRect) -> CGPoint {
+        CGPoint(x: usableFrame.maxX - clearance - size.width / 2, y: usableFrame.minY + 26)
     }
 }
 
@@ -128,6 +127,7 @@ final class HoverHint {
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
+        panel.hidesOnDeactivate = false
         panel.ignoresMouseEvents = true
         panel.level = .statusBar
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]

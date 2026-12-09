@@ -194,6 +194,8 @@ final class SnowScene: SKScene, SKPhysicsContactDelegate {
     private var pileClock: CGFloat = 0
     private var stress: CGFloat = 0
     private var displayPaused = false
+    private var idleRendering = false
+    private var lastFrameAt = ProcessInfo.processInfo.systemUptime
     private var visibleArea: CGRect?
     private var dockSpan: CGRect?
     private var sweepActive = false
@@ -281,7 +283,7 @@ final class SnowScene: SKScene, SKPhysicsContactDelegate {
         let intersection = usable?.intersection(display) ?? display
         let available = intersection.isNull || intersection.width < 2 ? display : intersection
         let bottomInset = available.minY - display.minY
-        return CGRect(x: display.minX, y: bottomInset >= 16 ? available.minY : display.minY,
+        return CGRect(x: display.minX, y: bottomInset >= DockGeometry.minimumReservedHeight ? available.minY : display.minY,
                       width: display.width, height: 1)
     }
 
@@ -301,10 +303,7 @@ final class SnowScene: SKScene, SKPhysicsContactDelegate {
         let button = compact ? frame.flatMap { $0.width <= $0.height + 12 ? $0 : nil } : nil
         bottom.setForegroundGlass(button)
         if let frame {
-            if !displayPaused, view?.isPaused == true {
-                previousTime = nil
-                view?.isPaused = false
-            }
+            wakeRendering()
             let shed = shelf.configure(CGRect(x: frame.minX, y: frame.maxY - 0.6, width: frame.width, height: 1),
                                        terrain: .capsule(radius: min(frame.height / 2, frame.width / 2)),
                                        snowLimit: compact ? 8 : nil, preserveColumns: deforming)
@@ -336,15 +335,38 @@ final class SnowScene: SKScene, SKPhysicsContactDelegate {
     func setDisplayPaused(_ paused: Bool) {
         displayPaused = paused
         previousTime = nil
-        view?.isPaused = paused
+        lastFrameAt = ProcessInfo.processInfo.systemUptime
+        if paused { view?.isPaused = true }
+        else { wakeRendering() }
+    }
+
+    func recoverRendering() {
+        // SpriteKit can restore a stale SKView pause state after the permission
+        // dialog or a change in which app is active.
+        guard !displayPaused, !idleRendering, let view else { return }
+        if view.isPaused {
+            previousTime = nil
+            view.isPaused = false
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard view.window?.isVisible == true, now - lastFrameAt >= 1.25 else { return }
+        // A view can be unpaused without delivering frames after it was covered.
+        // Reattach the same scene so its particles, piles and current word are kept.
+        lastFrameAt = now
+        previousTime = nil
+        view.presentScene(nil)
+        view.presentScene(self)
+        view.isPaused = false
+    }
+
+    private func wakeRendering() {
+        idleRendering = false
+        recoverRendering()
     }
 
     func setIntroductionSnow(_ enabled: Bool) {
         introductionSnow = enabled
-        if enabled, !displayPaused, view?.isPaused == true {
-            previousTime = nil
-            view?.isPaused = false
-        }
+        if enabled { wakeRendering() }
     }
 
     func show(_ words: [SnowWord], fadeDuration: TimeInterval, pointerGlyph: UInt8? = nil,
@@ -462,6 +484,10 @@ final class SnowScene: SKScene, SKPhysicsContactDelegate {
 
     func click(at point: CGPoint) {
         guard acceptsHits, let hit = piece(at: point) else { return }
+        if introductionPointerGlyph != nil {
+            dropIntroductionWord(hit.word, at: point)
+            return
+        }
         hit.clicks += 1
         let local = hit.node.convert(point, from: self)
         switch hit.clicks {
@@ -475,8 +501,18 @@ final class SnowScene: SKScene, SKPhysicsContactDelegate {
             eventHandler?(.loosened(point))
         default:
             shatter(hit, at: point, local: local)
-            positionIntroductionPointer()
         }
+        onHitGeometryChanged?()
+    }
+
+    private func dropIntroductionWord(_ word: Int, at point: CGPoint) {
+        for part in pieces where part.word == word {
+            release(part.mask, from: part, impulseAt: point, intact: true)
+            part.node.removeFromParent()
+        }
+        pieces.removeAll { $0.word == word }
+        eventHandler?(.shattered(point))
+        if pieces.isEmpty { beginCollapse() } else { positionIntroductionPointer() }
         onHitGeometryChanged?()
     }
 
@@ -587,21 +623,23 @@ final class SnowScene: SKScene, SKPhysicsContactDelegate {
             for (index, piece) in pieces.enumerated() {
                 let texture = piece.shape.flatMap { clumpTextures[$0]?.randomElement() } ?? flakeTextures.randomElement()
                 let sprite = SKSpriteNode(texture: texture, size: piece.size)
-                let x = edge - direction * CGFloat(1 + index % 3 * 3)
-                sprite.position = CGPoint(x: x, y: bottom.support(at: x) + piece.size.height * 0.35 + 1)
+                let x = edge - direction * CGFloat(7 + index % 3 * 3)
+                let crest = bottom.surface(at: x) ?? bottom.support(at: x)
+                sprite.position = CGPoint(x: x, y: crest + piece.size.height * 0.18)
                 sprite.zRotation = .random(in: -0.35...0.35)
                 sprite.zPosition = 5
                 edgePowder.addChild(sprite)
 
-                let duration = piece.shape == nil ? 0.45 : 0.36
-                let travel = CGFloat.random(in: 10...20) + CGFloat(index * 3)
+                let duration = piece.shape == nil ? 0.44 : 0.53
+                let travel = CGFloat.random(in: 16...24) + CGFloat(index * 3)
                 let outward = SKAction.moveBy(x: direction * travel, y: 0, duration: duration)
                 outward.timingMode = .easeOut
-                let fall = SKAction.moveBy(x: 0, y: piece.shape == nil ? -45 : -60, duration: duration)
+                let fall = SKAction.moveBy(x: 0, y: -max(36, sprite.position.y + piece.size.height),
+                                           duration: duration)
                 fall.timingMode = .easeIn
                 let turn = SKAction.rotate(byAngle: direction * .random(in: 0.2...1.1), duration: duration)
-                let fade = SKAction.sequence([.wait(forDuration: duration * 0.45),
-                                              .fadeOut(withDuration: duration * 0.55)])
+                let fade = SKAction.sequence([.wait(forDuration: duration * 0.68),
+                                              .fadeOut(withDuration: duration * 0.32)])
                 sprite.run(.sequence([.group([outward, fall, turn, fade]), .removeFromParent()]))
             }
             return
@@ -659,20 +697,14 @@ final class SnowScene: SKScene, SKPhysicsContactDelegate {
             snowRate = 0
             nextFlake = 0
         }
-        if !displayPaused, view?.isPaused == true {
-            previousTime = nil
-            view?.isPaused = false
-        }
+        wakeRendering()
     }
 
     func prepareSnowplow() {
         snowplowActive = true
         leftDockSpill = DockSpill()
         rightDockSpill = DockSpill()
-        if !displayPaused, view?.isPaused == true {
-            previousTime = nil
-            view?.isPaused = false
-        }
+        wakeRendering()
         guard shelfVisible, shelf.snowArea > 0 else { return }
         let x = (shelf.minX + shelf.maxX) / 2
         overflowLeft += shelf.collectTrack(from: shelf.minX, to: x, radius: 0)
@@ -742,6 +774,8 @@ final class SnowScene: SKScene, SKPhysicsContactDelegate {
 
     override func update(_ time: TimeInterval) {
         guard !displayPaused else { return }
+        idleRendering = false
+        lastFrameAt = ProcessInfo.processInfo.systemUptime
         // Rebuild an affected glyph once per frame even if the mouse samples faster.
         let snowView = view as? SnowView
         snowView?.flushCut()
@@ -780,6 +814,7 @@ final class SnowScene: SKScene, SKPhysicsContactDelegate {
             !bottom.isMoving && !bottom.needsThinning(toward: bottomLimit) &&
             (snowfallEnabled || bottom.snowArea == 0) && plowLoad == 0 {
             bottom.refresh()
+            idleRendering = true
             view?.isPaused = true
             previousTime = nil
         }
@@ -1301,7 +1336,10 @@ final class SnowScene: SKScene, SKPhysicsContactDelegate {
         pileClock = 0
     }
 
-    private var bottomLimit: CGFloat { min(48, (size.height - bottom.baseY) * 0.06) }
+    private var bottomLimit: CGFloat {
+        let limit = min(48, (size.height - bottom.baseY) * 0.06)
+        return dockSpan == nil ? limit : limit * SnowPile.dockDepthScale
+    }
 
     @discardableResult
     private func flushSpills(minimum: CGFloat, carry: CGVector = .zero) -> Bool {
