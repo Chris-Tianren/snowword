@@ -35,6 +35,7 @@ install -m 644 Sources/WordsIntoSnow/Resources/Fonts/Caveat.ttf "$resources/Font
 install -m 644 Sources/WordsIntoSnow/Resources/Fonts/OFL-Caveat.txt "$resources/Fonts/OFL-Caveat.txt"
 install -m 644 Sources/WordsIntoSnow/Resources/Branding/SnowWord.icns "$resources/SnowWord.icns"
 install -m 644 Sources/WordsIntoSnow/Resources/Branding/SnowWordWordmark.png "$resources/SnowWordWordmark.png"
+install -m 644 Sources/WordsIntoSnow/Resources/Branding/SnowWord-Dock.gif "$resources/SnowWord-Dock.gif"
 install -m 644 Sources/WordsIntoSnow/Resources/Branding/AirDrawingGuide.png "$resources/AirDrawingGuide.png"
 install -m 644 Sources/WordsIntoSnow/Resources/Branding/AirEraseGuide.png "$resources/AirEraseGuide.png"
 for guide in AirDrawingGuide AirEraseGuide; do
@@ -55,8 +56,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
   <key>CFBundleDisplayName</key><string>SnowWord</string>
   <key>CFBundleIconFile</key><string>SnowWord.icns</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.0.0</string>
-  <key>CFBundleVersion</key><string>25</string>
+  <key>CFBundleShortVersionString</key><string>1.0.1</string>
+  <key>CFBundleVersion</key><string>26</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSCameraUsageDescription</key><string>Air Drawing uses your camera to follow your hand on this Mac. Video is never saved or uploaded.</string>
   <key>LSUIElement</key><true/>

@@ -270,12 +270,14 @@ final class SnowScene: SKScene, SKPhysicsContactDelegate {
     func setFloor(visibleFrame: CGRect, dock: CGRect? = nil) {
         guard visibleArea != visibleFrame || dockSpan != dock else { return }
         visibleArea = visibleFrame
-        if dockSpan != dock {
+        let dockChanged = dockSpan != dock
+        if dockChanged {
             leftDockSpill = DockSpill()
             rightDockSpill = DockSpill()
         }
         dockSpan = dock
         layoutSurfaces()
+        if dockChanged { wakeRendering() }
     }
 
     static func floorFrame(sceneSize: CGSize, usable: CGRect?) -> CGRect {

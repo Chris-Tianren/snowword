@@ -1,62 +1,100 @@
 import AppKit
-import ApplicationServices
 
 final class DockPermissionPanel: NSPanel {
     private static let prefersChinese = Locale.preferredLanguages.first?.hasPrefix("zh") == true
+    private static let cardTitle = text("Snow Along the Dock", "让雪沿 Dock 堆积")
 
+    private let preview = NSImageView()
     private let explanation = NSTextField(wrappingLabelWithString: "")
     private let settingsButton = NSButton()
     private let findAppButton = NSButton()
-    private var requestedAccess = false
     var onContinue: (() -> Void)?
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
     init() {
-        super.init(contentRect: CGRect(x: 0, y: 0, width: 440, height: 172),
-                   styleMask: [.titled], backing: .buffered, defer: false)
-        title = Self.text("Snow Along the Dock", "让雪沿 Dock 堆积")
+        let size = CGSize(width: 426, height: 378)
+        super.init(contentRect: CGRect(origin: .zero, size: size),
+                   styleMask: [.borderless], backing: .buffered, defer: false)
+        title = Self.cardTitle
         isFloatingPanel = true
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
         isReleasedWhenClosed = false
         hidesOnDeactivate = false
-        level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 2)
         collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+
+        let radius: CGFloat = 24
+        let glass = FrostedCapsule(cornerRadius: radius)
+        glass.appearance = NSAppearance(named: .darkAqua)
+        glass.wantsLayer = true
+        // Clip all material layers together so the backdrop cannot leak past the rim.
+        glass.layer?.cornerRadius = radius
+        glass.layer?.masksToBounds = true
+        contentView = glass
+        let frost = GlassEdgeFrost(shape: .card(radius: radius))
+        frost.frame = glass.bounds
+        frost.autoresizingMask = [.width, .height]
+        glass.addSubview(frost)
+
+        let heading = NSTextField(labelWithString: Self.cardTitle)
+        heading.font = .systemFont(ofSize: 20, weight: .semibold)
+        let closeLabel = Self.text("Close Dock setup", "关闭 Dock 设置")
+        let closeButton = NSButton(
+            image: NSImage(systemSymbolName: "xmark", accessibilityDescription: closeLabel) ?? NSImage(),
+            target: self, action: #selector(continueWithFallback))
+        closeButton.isBordered = false
+        closeButton.contentTintColor = .labelColor
+        closeButton.setAccessibilityLabel(closeLabel)
+        closeButton.toolTip = closeLabel
+        closeButton.keyEquivalent = "\u{1b}"
+        let spacer = NSView()
+        let header = NSStackView(views: [heading, spacer, closeButton])
+        header.alignment = .centerY
+        header.spacing = 8
+
+        preview.image = Self.previewImage()
+        preview.imageScaling = .scaleProportionallyUpOrDown
+        preview.setAccessibilityLabel(Self.text("Snow settling along the rounded Dock", "积雪贴合 Dock 圆角"))
+        preview.wantsLayer = true
+        preview.layer?.cornerRadius = 12
+        preview.layer?.masksToBounds = true
 
         explanation.font = .systemFont(ofSize: 13)
         explanation.textColor = .secondaryLabelColor
         explanation.maximumNumberOfLines = 0
 
-        settingsButton.title = Self.text("Set Up Dock Access", "设置 Dock 访问权限")
+        settingsButton.title = Self.text("Open Accessibility Settings", "打开辅助功能设置")
         settingsButton.bezelStyle = .rounded
         settingsButton.target = self
-        settingsButton.action = #selector(setUpAccess)
+        settingsButton.action = #selector(openAccessibilitySettings)
         settingsButton.keyEquivalent = "\r"
-        let skip = NSButton(title: Self.text("Continue with Simplified Snow", "继续使用简化雪景"),
-                            target: self, action: #selector(continueWithFallback))
-        skip.bezelStyle = .rounded
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let buttons = NSStackView(views: [spacer, skip, settingsButton])
-        buttons.spacing = 8
         findAppButton.title = Self.text("Show App in Finder", "在 Finder 中显示应用")
         findAppButton.bezelStyle = .inline
         findAppButton.target = self
         findAppButton.action = #selector(revealAppInFinder)
-        let stack = NSStackView(views: [explanation, buttons, findAppButton])
+        let buttons = NSStackView(views: [findAppButton, settingsButton])
+        buttons.alignment = .centerY
+        buttons.spacing = 12
+
+        let stack = NSStackView(views: [header, preview, explanation, buttons])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 14
         stack.translatesAutoresizingMaskIntoConstraints = false
-        let body = NSView()
-        contentView = body
-        body.addSubview(stack)
+        glass.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 20),
-            stack.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -20),
-            stack.centerYAnchor.constraint(equalTo: body.centerYAnchor),
-            explanation.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            buttons.widthAnchor.constraint(equalTo: stack.widthAnchor)
+            stack.leadingAnchor.constraint(equalTo: glass.leadingAnchor, constant: 26),
+            stack.trailingAnchor.constraint(equalTo: glass.trailingAnchor, constant: -26),
+            stack.centerYAnchor.constraint(equalTo: glass.centerYAnchor),
+            header.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            closeButton.widthAnchor.constraint(equalToConstant: 24),
+            closeButton.heightAnchor.constraint(equalToConstant: 24),
+            preview.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            preview.heightAnchor.constraint(equalTo: preview.widthAnchor, multiplier: 192.0 / 374.0),
+            explanation.widthAnchor.constraint(equalTo: stack.widthAnchor)
         ])
     }
 
@@ -64,45 +102,64 @@ final class DockPermissionPanel: NSPanel {
         settingsButton.isHidden = authorized
         findAppButton.isHidden = authorized
         explanation.stringValue = authorized
-            ? Self.text("SnowWord has Accessibility access, but macOS hasn’t provided your Dock’s outline yet. You can wait or continue with snow along the screen edge.",
-                        "辅助功能已开启，但 macOS 暂未提供 Dock 轮廓。你可以稍等，也可以让雪沿屏幕下沿堆积。")
-            : Self.text("Allow this app in Accessibility so snow can settle along the Dock. If it isn’t listed, reveal the app in Finder and drag it into the Accessibility list.",
-                        "在「辅助功能」中允许当前应用读取 Dock 轮廓，让雪沿 Dock 堆积。如果列表里没有这款应用，可以在 Finder 中找到它，再拖入辅助功能列表。")
+            ? Self.text("Accessibility is on. Waiting for the Dock outline. The snow will update as soon as SnowWord can read it.",
+                        "辅助功能已开启，正在等候 Dock 轮廓。读取后会立即更新积雪。")
+            : Self.text("Turn on SnowWord in Accessibility. If it’s missing, use + to add the app from Finder.",
+                        "在辅助功能里打开 SnowWord 的开关。如果没有这一项，点「+」从 Finder 添加应用。")
     }
 
     func present(on screen: NSScreen) {
         let visible = screen.visibleFrame
         setFrameOrigin(CGPoint(x: visible.midX - frame.width / 2, y: visible.midY - frame.height / 2))
+        level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 2)
         NSApp.activate(ignoringOtherApps: true)
         makeKeyAndOrderFront(nil)
+    }
+
+    override func becomeKey() {
+        super.becomeKey()
+        preview.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
+    override func resignKey() {
+        preview.animates = false
+        super.resignKey()
+    }
+
+    override func orderOut(_ sender: Any?) {
+        preview.animates = false
+        super.orderOut(sender)
+    }
+
+    private static func previewImage() -> NSImage? {
+        if let url = Bundle.main.url(forResource: "SnowWord-Dock", withExtension: "gif") {
+            return NSImage(contentsOf: url)
+        }
+        guard Bundle.main.bundleURL.pathExtension != "app" else { return nil }
+        return Bundle.module.url(forResource: "SnowWord-Dock", withExtension: "gif", subdirectory: "Branding")
+            .flatMap { NSImage(contentsOf: $0) }
     }
 
     private static func text(_ english: String, _ chinese: String) -> String {
         prefersChinese ? chinese : english
     }
 
-    @objc private func setUpAccess() {
-        if !requestedAccess {
-            requestedAccess = true
-            settingsButton.title = Self.text("Open System Settings", "打开系统设置")
-            let promptKey = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
-            AXIsProcessTrustedWithOptions([promptKey: true] as CFDictionary)
-            return
-        }
+    @objc private func openAccessibilitySettings() {
         guard let settings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
         else { return }
         if NSWorkspace.shared.open(settings) {
-            // Keep the panel reachable while letting System Settings cover it.
             level = .normal
+            preview.animates = false
         } else {
             explanation.stringValue = Self.text(
-                "Open System Settings, then go to Privacy & Security → Accessibility and allow SnowWord.",
-                "请打开「系统设置 → 隐私与安全性 → 辅助功能」，然后允许 SnowWord。")
+                "In System Settings, choose Privacy & Security → Accessibility and turn on SnowWord.",
+                "请打开「系统设置 → 隐私与安全性 → 辅助功能」，然后打开 SnowWord 的开关。")
         }
     }
 
     @objc private func revealAppInFinder() {
         level = .normal
+        preview.animates = false
         NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
     }
 

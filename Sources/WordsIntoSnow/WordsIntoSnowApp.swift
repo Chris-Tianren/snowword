@@ -388,7 +388,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         guard !dockScanPending, let displayID = number(of: screen) else { return }
         let now = ProcessInfo.processInfo.systemUptime
         let nearDock = NSEvent.mouseLocation.y <= screen.frame.minY + 120
-        guard force || now - dockLastScan >= (nearDock ? 0.38 : 1.4) else { return }
+        let checkingAccess = dockPermissionPanel?.isVisible == true
+        let interval: TimeInterval = nearDock || checkingAccess ? 0.38 : 1.4
+        guard force || now - dockLastScan >= interval else { return }
         dockLastScan = now
         guard let pid = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock")
             .first?.processIdentifier else {
@@ -439,11 +441,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     private func showDockAccess() {
         guard experience.isDesktop, !overlayHidden, !displaySuspended,
               let screen = overlay?.screen ?? NSScreen.main, needsDockGeometry(on: screen) else { return }
-        presentDockAccess(on: screen)
+        presentDockAccess(on: screen, bringForward: true)
         inspectDock(force: true)
     }
 
-    private func presentDockAccess(on screen: NSScreen) {
+    private func presentDockAccess(on screen: NSScreen, bringForward: Bool = false) {
         let panel: DockPermissionPanel
         if let existing = dockPermissionPanel {
             panel = existing
@@ -460,7 +462,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             dockPermissionPanel = panel
         }
         panel.update(authorized: AXIsProcessTrusted())
-        if !panel.isVisible { panel.present(on: screen) }
+        if bringForward || !panel.isVisible { panel.present(on: screen) }
     }
 
     private func dismissDockAccess() {
