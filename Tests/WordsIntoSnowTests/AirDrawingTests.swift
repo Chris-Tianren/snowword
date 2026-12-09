@@ -238,6 +238,46 @@ final class AirDrawingTests: XCTestCase {
         }
     }
 
+    func testBackdropGapCannotSplitAStationaryApertureAfterClosing() {
+        var gesture = AirGesture()
+        var starts = 0
+        for i in 0..<22 {
+            let opening = i < 4 || i >= 18
+            let gap = opening ? (i < 4 ? 0.24 : 0.063) : 0.033
+            let hand = pinchHand(x: 0.45 + Double(i) * 0.003, gap: gap, spread: true)
+            var joints = hand.joints
+            let thumb = joints[.thumbTip]!.position
+            joints[.thumbIP] = AirLandmark(position: CGPoint(x: thumb.x - 0.035, y: thumb.y - 0.035),
+                                                     confidence: 0.95)
+            gesture.update([AirHand(joints: joints, chirality: hand.chirality, padContact: .gap)], time: Double(i) / 30, camera: size, mapper: mapper)
+            if gesture.begins { starts += 1 }
+
+            if opening {
+                XCTAssertFalse(gesture.strokeOpen)
+                XCTAssertTrue(gesture.samples.isEmpty)
+            } else if i >= 7 {
+                XCTAssertTrue(gesture.writing)
+                XCTAssertFalse(gesture.samples.isEmpty)
+            }
+        }
+        XCTAssertEqual(starts, 1)
+    }
+
+    func testCloseGeometryCanAcquireWhenTheCameraCannotClassifyPadColor() {
+        var gesture = AirGesture()
+        for i in 0..<9 {
+            let gap = i < 2 ? 0.22 : 0.055
+            let hand = pinchHand(x: 0.5, gap: gap, spread: true)
+            var joints = hand.joints
+            let thumb = joints[.thumbTip]!.position
+            joints[.thumbIP] = AirLandmark(position: CGPoint(x: thumb.x - 0.035, y: thumb.y - 0.035),
+                                                     confidence: 0.95)
+            gesture.update([AirHand(joints: joints, chirality: hand.chirality)], time: Double(i) / 30, camera: size, mapper: mapper)
+            if i < 4 { XCTAssertFalse(gesture.writing) }
+            if i >= 5 { XCTAssertTrue(gesture.writing) }
+        }
+    }
+
     func testPadSamplingDistinguishesGapFromContinuousSurface() throws {
         let width = 96, height = 80
         var storage: CVPixelBuffer?
@@ -291,6 +331,79 @@ final class AirDrawingTests: XCTestCase {
             }
         }
         XCTAssertEqual(starts,1)
+    }
+
+    func testTwoHighConfidenceTipJumpsFreezeButCoherentOpeningLifts() {
+        var gesture = AirGesture()
+        var starts = 0
+        for i in 0..<10 {
+            let hand = pinchHand(x: 0.5 + Double(i) * 0.002, gap: i < 8 ? 0.033 : 0.27, spread: false)
+            var joints = hand.joints
+            let thumb = joints[.thumbTip]!.position
+            joints[.thumbIP] = AirLandmark(position: CGPoint(x: thumb.x - 0.035, y: thumb.y - 0.035),
+                                               confidence: 0.95)
+            if i == 4 || i == 5 {
+                let dip = joints[.indexDIP]!.position
+                joints[.indexTip] = AirLandmark(position: CGPoint(x: dip.x + 0.020, y: dip.y + 0.025),
+                                                    confidence: 0.95)
+            }
+            gesture.update([AirHand(joints: joints, chirality: hand.chirality)], time: Double(i) / 30, camera: size, mapper: mapper)
+            if gesture.begins { starts += 1 }
+
+            switch i {
+            case 4...5:
+                XCTAssertTrue(gesture.strokeOpen)
+                XCTAssertTrue(gesture.samples.isEmpty)
+            case 6...7:
+                XCTAssertTrue(gesture.writing)
+                XCTAssertFalse(gesture.begins)
+            case 8...9:
+                XCTAssertFalse(gesture.strokeOpen)
+                XCTAssertTrue(gesture.samples.isEmpty)
+            default:
+                break
+            }
+        }
+        XCTAssertEqual(starts, 1)
+    }
+
+    func testTurningPinchResumesAfterTipJumpAndTemporaryOcclusion() {
+        var gesture = AirGesture()
+        var starts = 0
+        for i in 0...9 {
+            let gap = i == 4 ? 0.145 : (i >= 8 ? 0.21 : 0.031)
+            var hand = pinchHand(x: 0.5 + Double(i) * 0.004, gap: gap, spread: false)
+            hand.padContact = i >= 8 ? .gap : .joined
+            let observations: [AirHand]
+            if i == 5 || i == 6 {
+                var joints = hand.joints
+                joints.removeValue(forKey: .indexTip)
+                if i == 6 { joints.removeAll() }
+                observations = [AirHand(joints: joints, chirality: hand.chirality)]
+            } else {
+                observations = [hand]
+            }
+            gesture.update(observations, time: Double(i) / 30, camera: size, mapper: mapper)
+            if gesture.begins { starts += 1 }
+
+            switch i {
+            case 3:
+                XCTAssertTrue(gesture.writing)
+            case 4...6:
+                XCTAssertTrue(gesture.strokeOpen)
+                XCTAssertTrue(gesture.samples.isEmpty)
+            case 7:
+                XCTAssertTrue(gesture.writing)
+                XCTAssertFalse(gesture.begins)
+                XCTAssertEqual(gesture.samples.count, 1)
+            case 8...9:
+                XCTAssertFalse(gesture.strokeOpen)
+                XCTAssertTrue(gesture.samples.isEmpty)
+            default:
+                break
+            }
+        }
+        XCTAssertEqual(starts, 1)
     }
 
     func testSlowPalmSweepErasesItsFirstSegmentWithAnObscuredIndexTip() throws {
@@ -471,12 +584,13 @@ final class AirDrawingTests: XCTestCase {
                 tuning.mirror = mirror
                 let mapper = AirMapper(camera: camera,canvas: canvas,tuning: tuning)
                 let projection = AirProjection(camera: camera,canvas: canvas,mapper: mapper,aligned: false)
+                XCTAssertEqual(projection.image.width/projection.image.height, camera.width/camera.height, accuracy: 1e-6)
                 XCTAssertGreaterThan(mapper.region.minX,0)
                 XCTAssertGreaterThan(mapper.region.minY,0)
                 XCTAssertEqual(mapper.map(.zero),CGPoint(x: mirror ? 1 : 0,y: 1))
                 XCTAssertEqual(mapper.map(CGPoint(x: 1,y: 1)),CGPoint(x: mirror ? 0 : 1,y: 0))
-                for x in [mapper.region.minX,0.27,mapper.region.maxX] {
-                    for y in [mapper.region.minY,0.43,mapper.region.maxY] {
+                for x in [mapper.region.minX,mapper.region.midX,mapper.region.maxX] {
+                    for y in [mapper.region.minY,mapper.region.midY,mapper.region.maxY] {
                         let finger = CGPoint(x: x,y: y)
                         let mapped = mapper.map(finger)
                         XCTAssertEqual(projection.cameraPoint(finger).x, mapped.x*canvas.width, accuracy: 0.001)
@@ -499,9 +613,10 @@ final class AirDrawingTests: XCTestCase {
             XCTAssertLessThan(regular.map(corner).y,0.9)
             XCTAssertEqual(compact.map(corner).x,1,accuracy: 1e-6)
             XCTAssertEqual(compact.map(corner).y,1,accuracy: 1e-6)
-            let preview = AirProjection(camera: camera,canvas: size,mapper: compact,aligned: false).cameraPoint(corner)
-            XCTAssertEqual(preview.x,size.width,accuracy: 1e-6)
-            XCTAssertEqual(preview.y,0,accuracy: 1e-6)
+            let preview = AirProjection(camera: camera,canvas: size,mapper: compact,aligned: false)
+            XCTAssertEqual(preview.image.width/preview.image.height, camera.width/camera.height, accuracy: 1e-6)
+            XCTAssertEqual(preview.cameraPoint(corner).x,size.width,accuracy: 1e-6)
+            XCTAssertEqual(preview.cameraPoint(corner).y,0,accuracy: 1e-6)
         }
     }
 
@@ -762,9 +877,11 @@ final class AirDrawingTests: XCTestCase {
             let full = AirProjection(camera: camera,canvas: canvas,mapper: m,aligned: false)
             XCTAssertEqual(full.image, CGRect(x: 200,y: 0,width: 1200,height: 900))
             let crop = AirProjection(camera: camera,canvas: canvas,mapper: m,aligned: true)
-            let p = CGPoint(x: m.region.minX+m.region.width*0.2,y: m.region.midY)
-            XCTAssertEqual(crop.cameraPoint(p).x, m.map(p).x*canvas.width, accuracy: 0.001)
-            XCTAssertEqual(crop.cameraPoint(p).y, (1-m.map(p).y)*canvas.height, accuracy: 0.001)
+            XCTAssertEqual(crop.image.width/crop.image.height, camera.width/camera.height, accuracy: 1e-6)
+            XCTAssertTrue(crop.image.contains(CGRect(origin: .zero,size: canvas)))
+            let center = CGPoint(x: m.region.midX,y: m.region.midY)
+            XCTAssertEqual(crop.cameraPoint(center).x, canvas.width/2, accuracy: 0.001)
+            XCTAssertEqual(crop.cameraPoint(center).y, canvas.height/2, accuracy: 0.001)
         }
     }
 
@@ -846,23 +963,27 @@ final class AirDrawingTests: XCTestCase {
     }
 
     func testLocalSpaceKeyEdgesFocusAndRepeatWithSyntheticFrames() throws {
-        let saved = UserDefaults.standard.object(forKey: "AirDrawingGuideSeen")
-        UserDefaults.standard.set(true, forKey: "AirDrawingGuideSeen")
-        defer { UserDefaults.standard.set(saved, forKey: "AirDrawingGuideSeen") }
         guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Requires Metal") }
         let canvas = try SnowfieldCanvas(frame: CGRect(origin: .zero,size: size),material: SnowfieldMaterial())
         canvas.acceptsStrokes = true
         var receive: ((AirFrame) -> Void)?
         let access = AirCameraAccess(status: { .authorized }, request: { _ in XCTFail("Already authorized") },
                                      create: { frame, _ in receive = frame; return Camera() }, canStart: { _ in true })
-        let view = AirInputView(canvas: canvas,top: 0,devMode: true,access: access)
+        let suite = "AirDrawingTests." + UUID().uuidString
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let view = AirInputView(canvas: canvas, top: 0, devMode: true, access: access, preferences: preferences)
         let window = LocalWindow(contentRect: canvas.bounds,styleMask: [.borderless],backing: .buffered,defer: true)
         window.isReleasedWhenClosed = false
         window.contentView = view
         defer { view.stop(); window.close() }
         view.setInteractive(true)
-        view.toggleDebug()
         func views(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(views) }
+        let startCamera = try XCTUnwrap(views(view).compactMap { $0 as? NSButton }.first {
+            $0.action == NSSelectorFromString("authorize") && !$0.isHiddenOrHasHiddenAncestor
+        })
+        startCamera.performClick(nil)
+        view.toggleDebug()
         let tabs = try XCTUnwrap(views(view).compactMap { $0 as? NSPopUpButton }.first)
         tabs.selectItem(withTitle: "Gesture")
         _ = tabs.sendAction(tabs.action,to: tabs.target)
@@ -870,9 +991,6 @@ final class AirDrawingTests: XCTestCase {
         scheme.selectItem(withTitle: AirScheme.space.rawValue)
         _ = scheme.sendAction(scheme.action,to: scheme.target)
         view.toggleDebug()
-        let picker = try XCTUnwrap(views(view).compactMap { $0 as? NSSegmentedControl }.first)
-        picker.selectedSegment = 1
-        _ = picker.sendAction(picker.action,to: picker.target)
         let start = ProcessInfo.processInfo.systemUptime-0.15
         func key(_ type: NSEvent.EventType, at t: Double, repeated: Bool = false) throws -> Bool {
             let event = try XCTUnwrap(NSEvent.keyEvent(with: type,location: .zero,modifierFlags: [],timestamp: start+t,
@@ -903,6 +1021,46 @@ final class AirDrawingTests: XCTestCase {
     }
 #endif
 
+    func testEraseHintSlidesThroughTheRightEdgeAfterEightSeconds() throws {
+        let reducedMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let canvas = NSView(frame: CGRect(x: 0, y: 0, width: 600, height: 400))
+        let card = EraseHintView(frame: CGRect(x: 346, y: 24, width: 230, height: 62))
+        card.wantsLayer = true
+        card.isHidden = true
+        canvas.addSubview(card)
+        XCTAssertNil(card.hitTest(CGPoint(x: 400, y: 40)))
+
+        var completed = false
+        card.onCompleted = { completed = true }
+        let started = ProcessInfo.processInfo.systemUptime
+        card.reveal()
+        XCTAssertFalse(card.isHidden)
+        XCTAssertFalse(completed)
+        let slideKey = "eraseHintSlide"
+        if !reducedMotion {
+            let entrance = try XCTUnwrap(card.layer?.animation(forKey: slideKey) as? CAKeyframeAnimation)
+            let offsets = try XCTUnwrap(entrance.values as? [NSNumber])
+            XCTAssertEqual(offsets.map(\.doubleValue), [256, -9, 0])
+        }
+
+        var exitOffset: CGFloat?
+        var exitTime: TimeInterval?
+        while !card.isHidden && ProcessInfo.processInfo.systemUptime - started < 10 {
+            if let exit = card.layer?.animation(forKey: slideKey) as? CABasicAnimation, exitTime == nil {
+                exitOffset = (exit.toValue as? NSNumber).map { CGFloat($0.doubleValue) }
+                exitTime = ProcessInfo.processInfo.systemUptime - started
+            }
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        }
+        XCTAssertTrue(card.isHidden)
+        XCTAssertTrue(completed)
+        XCTAssertGreaterThanOrEqual(ProcessInfo.processInfo.systemUptime - started, 8)
+        if !reducedMotion {
+            XCTAssertEqual(exitOffset, 256)
+            XCTAssertGreaterThanOrEqual(try XCTUnwrap(exitTime), 8.4)
+        }
+    }
+
     func testPermissionCancellationDenialAndCaptureFailureRestoreMouse() throws {
         guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Requires Metal") }
         let canvas = try SnowfieldCanvas(frame: CGRect(origin: .zero,size: size),material: SnowfieldMaterial())
@@ -912,19 +1070,25 @@ final class AirDrawingTests: XCTestCase {
         var failure: (() -> Void)?
         var receive: ((AirFrame) -> Void)?
         let camera = Camera()
+        var canStart = true
         let access = AirCameraAccess(status: { status }, request: { reply = $0 },
-            create: { frame, failed in receive = frame; failure = failed; return camera }, canStart: { _ in true })
-        let view = AirInputView(canvas: canvas,top: 0,devMode: true,access: access)
+            create: { frame, failed in receive = frame; failure = failed; return camera }, canStart: { _ in canStart })
+        let suite = "AirDrawingTests." + UUID().uuidString
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let view = AirInputView(canvas: canvas,top: 0,devMode: true,access: access,preferences: preferences)
         view.setInteractive(true)
         func views(_ root: NSView) -> [NSView] { [root]+root.subviews.flatMap(views) }
-        let picker = try XCTUnwrap(views(view).compactMap { $0 as? NSSegmentedControl }.first)
-        func selectAir() {
-            picker.selectedSegment = 1
-            _ = picker.sendAction(picker.action,to: picker.target)
+        XCTAssertFalse(views(view).contains { $0 is NSSegmentedControl })
+        let cameraButton = try XCTUnwrap(views(view).compactMap { $0 as? NSButton }.first {
+            $0.action == NSSelectorFromString("showCameraControls")
+        })
+        func clickCamera() {
+            _ = cameraButton.sendAction(cameraButton.action, to: cameraButton.target)
         }
         func confirm() throws {
             let button = try XCTUnwrap(views(view).compactMap { $0 as? NSButton }.first {
-                $0.action == NSSelectorFromString("authorize")
+                $0.action == NSSelectorFromString("authorize") && !$0.isHiddenOrHasHiddenAncestor
             })
             button.performClick(nil)
         }
@@ -934,22 +1098,28 @@ final class AirDrawingTests: XCTestCase {
             DispatchQueue.main.async { delivered.fulfill() }
             wait(for: [delivered],timeout: 2)
         }
-        selectAir()
         XCTAssertNil(reply)
         try confirm()
         view.stop()
         deliver(true)
         XCTAssertEqual(camera.starts,0)
-        selectAir()
+        clickCamera()
         try confirm()
         deliver(false)
-        XCTAssertTrue(canvas.mouseDrawing)
+        XCTAssertEqual(camera.starts,0)
         status = .authorized
         canvas.receive(.began(CGPoint(x: 0.8, y: 0.8)))
         canvas.receive(.ended(nil))
         let mouseSnow = canvas.brush.heights
-        selectAir()
+        clickCamera()
         XCTAssertEqual(camera.starts,1)
+        XCTAssertFalse(views(view).compactMap { $0 as? NSButton }.contains {
+            $0.action == NSSelectorFromString("authorize") && !$0.isHiddenOrHasHiddenAncestor
+        })
+        let eraseHint = try XCTUnwrap(views(view).compactMap { $0 as? NSTextField }.first {
+            $0.stringValue == "Open palm, sweep!" || $0.stringValue == "张开手，扫一把！"
+        })
+        XCTAssertTrue(eraseHint.isHiddenOrHasHiddenAncestor)
         XCTAssertEqual(canvas.brush.heights, mouseSnow)
 #if DEBUG
         view.toggleDebug()
@@ -963,27 +1133,180 @@ final class AirDrawingTests: XCTestCase {
             receive?(AirFrame(hands: [pose()], size: size, time: start+Double(i)/30, preview: nil))
         }
         XCTAssertTrue(canvas.brush.heights == mouseSnow)
+        let cursor = try XCTUnwrap(views(view).compactMap { $0 as? AirCursor }.first)
+        XCTAssertFalse(cursor.isWriting)
+        XCTAssertTrue(cursor.isHidden)
+        XCTAssertNil(cursor.hitTest(cursor.frame.origin))
         start = ProcessInfo.processInfo.systemUptime
+        canvas.receive(.began(CGPoint(x: 0.2, y: 0.85)))
         var pinched = pose().joints
         pinched[.thumbTip] = pinched[.indexTip]
+        var sawWritingCursor = false
         for i in 0..<4 {
             receive?(AirFrame(hands: [AirHand(joints: pinched,chirality: .left)], size: size, time: start+Double(i)/30, preview: nil))
+            if cursor.isWriting && !sawWritingCursor {
+                sawWritingCursor = true
+                XCTAssertFalse(cursor.isHidden)
+                view.mouseDidTakeOver()
+                XCTAssertTrue(cursor.isHidden)
+                XCTAssertFalse(cursor.isWriting)
+            }
         }
-        let sharedSnow = canvas.brush.heights
-        XCTAssertNotEqual(sharedSnow, mouseSnow)
+        let combinedSnow = canvas.brush.heights
+        XCTAssertNotEqual(combinedSnow, mouseSnow)
+        XCTAssertFalse(eraseHint.isHiddenOrHasHiddenAncestor)
+        XCTAssertTrue(sawWritingCursor)
         let oldFrame = receive
-        picker.selectedSegment = 0
-        _ = picker.sendAction(picker.action, to: picker.target)
-        XCTAssertEqual(canvas.brush.heights, sharedSnow)
-        XCTAssertTrue(canvas.mouseDrawing)
-        selectAir()
+        view.stop()
+        XCTAssertFalse(cursor.isWriting)
+        XCTAssertTrue(cursor.isHidden)
+        XCTAssertEqual(canvas.brush.heights, combinedSnow)
+        XCTAssertTrue(canvas.brush.heights[Int(0.85 * Double(canvas.brush.height)) * canvas.brush.width
+                                          + Int(0.45 * Double(canvas.brush.width))] == 0)
+        canvas.receive(.moved(CGPoint(x: 0.6, y: 0.85)))
+        canvas.receive(.ended(nil))
+        let sharedSnow = canvas.brush.heights
+        XCTAssertNotEqual(sharedSnow, combinedSnow)
+        clickCamera()
         oldFrame?(AirFrame(hands: [], size: size, time: start, preview: nil))
         XCTAssertEqual(canvas.brush.heights, sharedSnow)
         failure?()
-        XCTAssertTrue(canvas.mouseDrawing)
         XCTAssertEqual(camera.stops,2)
-        selectAir()
+        status = .notDetermined
+        clickCamera()
+        XCTAssertTrue(view.awaitingPermission)
+        status = .authorized
+        canStart = false
+        deliver(true)
+        XCTAssertEqual(camera.starts,2)
+        XCTAssertTrue(view.awaitingPermission)
+        canStart = true
+        view.becameActive()
+        XCTAssertEqual(camera.starts,3)
+        XCTAssertFalse(view.awaitingPermission)
+        XCTAssertEqual(canvas.brush.heights,sharedSnow)
         view.setInteractive(false)
         XCTAssertEqual(camera.stops,3)
+    }
+
+    func testEraseHintIsOnlyAutomaticOnFirstCameraStrokeAndHoverHelpRemainsAvailable() throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Requires Metal") }
+        let canvas = try SnowfieldCanvas(frame: CGRect(origin: .zero, size: size), material: SnowfieldMaterial())
+        canvas.acceptsStrokes = true
+        let suite = "AirDrawingTests." + UUID().uuidString
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        preferences.set(true, forKey: "SnowfieldWelcomeCompleted")
+        preferences.set(true, forKey: "SnowfieldEraseHintSeen")
+        var receive: ((AirFrame) -> Void)?
+        let access = AirCameraAccess(status: { .authorized }, request: { _ in XCTFail("Already authorized") },
+                                     create: { callback, _ in receive = callback; return Camera() }, canStart: { _ in true })
+
+        func openSnowfield() -> AirInputView {
+            let view = AirInputView(canvas: canvas, top: 0, devMode: false, access: access, preferences: preferences)
+            view.setInteractive(true)
+            return view
+        }
+        func draw() {
+            var joints = pose().joints
+            joints[.thumbTip] = joints[.indexTip]
+            let start = ProcessInfo.processInfo.systemUptime - 0.11
+            for index in 0..<4 {
+                receive?(AirFrame(hands: [AirHand(joints: joints, chirality: .left)], size: size,
+                                  time: start + Double(index) / 30, preview: nil))
+            }
+        }
+
+        let first = openSnowfield()
+        let hint = try XCTUnwrap(first.subviews.compactMap { $0 as? EraseHintView }.first)
+        XCTAssertTrue(hint.isHidden)
+        draw()
+        XCTAssertFalse(hint.isHidden)
+        first.setInteractive(false)
+
+        let interrupted = openSnowfield()
+        let retry = try XCTUnwrap(interrupted.subviews.compactMap { $0 as? EraseHintView }.first)
+        draw()
+        XCTAssertFalse(retry.isHidden)
+        retry.onCompleted?()
+        interrupted.setInteractive(false)
+
+        let second = openSnowfield()
+        let returningHint = try XCTUnwrap(second.subviews.compactMap { $0 as? EraseHintView }.first)
+        draw()
+        XCTAssertTrue(returningHint.isHidden)
+
+        func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+        let button = try XCTUnwrap(views(second).compactMap { $0 as? NSButton }.first {
+            $0.action == NSSelectorFromString("toggleGestureHelp")
+        })
+        XCTAssertFalse(button.isHiddenOrHasHiddenAncestor)
+        let pinchText = try XCTUnwrap(views(second).compactMap { $0 as? NSTextField }.first {
+            ["Pinch to write, let go to lift!", "捏一下就写，松开就抬笔！"].contains($0.stringValue)
+        })
+        XCTAssertTrue(pinchText.isHiddenOrHasHiddenAncestor)
+        let hover = try XCTUnwrap(NSEvent.enterExitEvent(with: .mouseEntered, location: .zero,
+            modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 1,
+            trackingNumber: 1, userData: nil))
+        button.mouseEntered(with: hover)
+        XCTAssertFalse(pinchText.isHiddenOrHasHiddenAncestor)
+        XCTAssertTrue(views(second).compactMap { $0 as? NSTextField }.contains {
+            ["Open palm, sweep to erase!", "张开手，扫一把！"].contains($0.stringValue) && !$0.isHiddenOrHasHiddenAncestor
+        })
+        button.mouseExited(with: hover)
+        XCTAssertTrue(pinchText.isHiddenOrHasHiddenAncestor)
+        second.setInteractive(false)
+    }
+
+    func testFirstAuthorizedEntryStillShowsIntroductionUntilTheUserChooses() throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Requires Metal") }
+        let suite = "AirDrawingTests." + UUID().uuidString
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let canvas = try SnowfieldCanvas(frame: CGRect(origin: .zero,size: size),material: SnowfieldMaterial())
+        var status = AVAuthorizationStatus.authorized
+        let camera = Camera()
+        let access = AirCameraAccess(status: { status }, request: { _ in XCTFail("Already authorized") },
+                                     create: { _, _ in camera }, canStart: { _ in true })
+        func hasIntroduction(_ root: NSView) -> Bool {
+            if let button = root as? NSButton, button.action == NSSelectorFromString("authorize") {
+                return !button.isHiddenOrHasHiddenAncestor
+            }
+            return root.subviews.contains(where: hasIntroduction)
+        }
+
+        let first = AirInputView(canvas: canvas,top: 0,devMode: false,access: access,preferences: preferences)
+        preferences.set(true, forKey: "AirDrawingCameraWasAuthorized")
+        preferences.set(true, forKey: "SnowfieldAirDrawingGuideSeen")
+        first.setInteractive(true)
+        XCTAssertEqual(camera.starts, 0)
+        XCTAssertTrue(hasIntroduction(first))
+        first.setInteractive(false)
+
+        let next = AirInputView(canvas: canvas, top: 0, devMode: false, access: access, preferences: preferences)
+        next.setInteractive(true)
+        XCTAssertTrue(hasIntroduction(next))
+        let card = try XCTUnwrap(next.subviews.first(where: hasIntroduction))
+        func mouseButton(in view: NSView) -> NSButton? {
+            if let button = view as? NSButton, button.action == NSSelectorFromString("continueWithMouse") {
+                return button
+            }
+            return view.subviews.lazy.compactMap(mouseButton).first
+        }
+        try XCTUnwrap(mouseButton(in: card)).performClick(nil)
+        XCTAssertEqual(camera.starts, 0)
+        XCTAssertFalse(hasIntroduction(next))
+
+        let returning = AirInputView(canvas: canvas, top: 0, devMode: false, access: access, preferences: preferences)
+        returning.setInteractive(true)
+        XCTAssertEqual(camera.starts, 1)
+        XCTAssertFalse(hasIntroduction(returning))
+        returning.setInteractive(false)
+
+        status = .denied
+        let revoked = AirInputView(canvas: canvas, top: 0, devMode: false, access: access, preferences: preferences)
+        revoked.setInteractive(true)
+        XCTAssertEqual(camera.starts, 1)
+        XCTAssertFalse(hasIntroduction(revoked))
     }
 }

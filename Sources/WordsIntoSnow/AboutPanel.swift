@@ -4,7 +4,7 @@ final class AboutPanel: NSPanel {
     override var canBecomeKey: Bool { true }
 
     init() {
-        super.init(contentRect: CGRect(x: 0, y: 0, width: 450, height: 270),
+        super.init(contentRect: CGRect(x: 0, y: 0, width: 450, height: 283),
                    styleMask: [.titled, .closable], backing: .buffered, defer: false)
         title = "About SnowWord"
         isReleasedWhenClosed = false
@@ -14,11 +14,28 @@ final class AboutPanel: NSPanel {
         standardWindowButton(.miniaturizeButton)?.isHidden = true
         standardWindowButton(.zoomButton)?.isHidden = true
 
-        let logo = NSImageView()
-        logo.translatesAutoresizingMaskIntoConstraints = false
-        logo.image = NSImage(named: "SnowWordLogo")
-        let product = NSTextField(labelWithString: "SnowWord")
-        product.font = .systemFont(ofSize: 24, weight: .semibold)
+        let icon = NSImageView(image: Self.brandImage("SnowWord", extension: "icns") ?? NSApp.applicationIconImage)
+        icon.imageScaling = .scaleProportionallyUpOrDown
+
+        // A template uses the panel's native label color in either appearance.
+        let wordmarkImage = Self.brandImage("SnowWordWordmark", extension: "png")
+        let product: NSView
+        if let wordmarkImage {
+            wordmarkImage.isTemplate = true
+            let wordmark = NSImageView(image: wordmarkImage)
+            wordmark.imageScaling = .scaleProportionallyUpOrDown
+            wordmark.contentTintColor = .labelColor
+            wordmark.setAccessibilityLabel("SnowWord")
+            NSLayoutConstraint.activate([
+                wordmark.widthAnchor.constraint(equalToConstant: 180),
+                wordmark.heightAnchor.constraint(equalToConstant: 55)
+            ])
+            product = wordmark
+        } else {
+            let label = NSTextField(labelWithString: "SnowWord")
+            label.font = .systemFont(ofSize: 24, weight: .semibold)
+            product = label
+        }
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
         let release = NSTextField(labelWithString: version.map { "Version \($0)" } ?? "Development build")
         release.textColor = .secondaryLabelColor
@@ -34,25 +51,31 @@ final class AboutPanel: NSPanel {
         credits.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         credits.textColor = .secondaryLabelColor
 
-        let stack = NSStackView(views: [logo, product, release, support, credits])
+        let stack = NSStackView(views: [icon, product, release, support, credits])
         stack.orientation = .vertical
         stack.alignment = .centerX
         stack.spacing = 4
-        stack.setCustomSpacing(10, after: logo)
-        stack.setCustomSpacing(20, after: release)
-        stack.setCustomSpacing(22, after: support)
+        stack.setCustomSpacing(3, after: icon)
+        stack.setCustomSpacing(16, after: release)
+        stack.setCustomSpacing(20, after: support)
         stack.translatesAutoresizingMaskIntoConstraints = false
         let body = NSView()
         contentView = body
         body.addSubview(stack)
         NSLayoutConstraint.activate([
-            logo.widthAnchor.constraint(equalToConstant: 60),
-            logo.heightAnchor.constraint(equalTo: logo.widthAnchor),
+            icon.widthAnchor.constraint(equalToConstant: 82),
+            icon.heightAnchor.constraint(equalTo: icon.widthAnchor),
             stack.centerXAnchor.constraint(equalTo: body.centerXAnchor),
             stack.centerYAnchor.constraint(equalTo: body.centerYAnchor),
             stack.leadingAnchor.constraint(greaterThanOrEqualTo: body.leadingAnchor, constant: 20),
             stack.trailingAnchor.constraint(lessThanOrEqualTo: body.trailingAnchor, constant: -20)
         ])
+    }
+
+    private static func brandImage(_ name: String, extension fileExtension: String) -> NSImage? {
+        let url = Bundle.main.url(forResource: name, withExtension: fileExtension)
+            ?? Bundle.module.url(forResource: name, withExtension: fileExtension, subdirectory: "Branding")
+        return url.flatMap { NSImage(contentsOf: $0) }
     }
 
     @objc private func openAfdianPage() {

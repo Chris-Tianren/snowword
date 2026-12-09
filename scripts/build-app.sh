@@ -33,6 +33,15 @@ mkdir -p "$app/Contents/MacOS" "$resources/Fonts"
 install -m 755 "$binary_dir/WordsIntoSnow" "$app/Contents/MacOS/WordsIntoSnow"
 install -m 644 Sources/WordsIntoSnow/Resources/Fonts/Caveat.ttf "$resources/Fonts/Caveat.ttf"
 install -m 644 Sources/WordsIntoSnow/Resources/Fonts/OFL-Caveat.txt "$resources/Fonts/OFL-Caveat.txt"
+install -m 644 Sources/WordsIntoSnow/Resources/Branding/SnowWord.icns "$resources/SnowWord.icns"
+install -m 644 Sources/WordsIntoSnow/Resources/Branding/SnowWordWordmark.png "$resources/SnowWordWordmark.png"
+install -m 644 Sources/WordsIntoSnow/Resources/Branding/AirDrawingGuide.png "$resources/AirDrawingGuide.png"
+install -m 644 Sources/WordsIntoSnow/Resources/Branding/AirEraseGuide.png "$resources/AirEraseGuide.png"
+for guide in AirDrawingGuide AirEraseGuide; do
+  if [[ -f "Sources/WordsIntoSnow/Resources/Branding/$guide.gif" ]]; then
+    install -m 644 "Sources/WordsIntoSnow/Resources/Branding/$guide.gif" "$resources/$guide.gif"
+  fi
+done
 install -m 644 LICENSE "$resources/LICENSE"
 
 cat > "$app/Contents/Info.plist" <<'PLIST'
@@ -44,6 +53,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
   <key>CFBundleIdentifier</key><string>app.wordsintosnow.desktop</string>
   <key>CFBundleName</key><string>SnowWord</string>
   <key>CFBundleDisplayName</key><string>SnowWord</string>
+  <key>CFBundleIconFile</key><string>SnowWord.icns</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.4.19</string>
   <key>CFBundleVersion</key><string>24</string>
@@ -67,7 +77,20 @@ if [[ -n "$support_url" ]]; then
   /usr/bin/plutil -insert SnowWordSupportURL -string "$support_url" "$app/Contents/Info.plist"
 fi
 
-codesign --force --sign - --entitlements scripts/SnowWord.entitlements "$app"
+signing_identity=-
+if [[ "$configuration" == debug ]]; then
+  dev_signing_config="$HOME/Library/Application Support/SnowWord/dev-signing-identity"
+  if [[ -n "${SNOWWORD_DEV_SIGNING_IDENTITY-}" ]]; then
+    signing_identity="$SNOWWORD_DEV_SIGNING_IDENTITY"
+  elif [[ -f "$dev_signing_config" ]]; then
+    IFS= read -r signing_identity < "$dev_signing_config" || [[ -n "$signing_identity" ]]
+    if [[ -z "$signing_identity" || "$signing_identity" == "-" ]]; then
+      echo "Set a Keychain signing identity in $dev_signing_config." >&2
+      exit 1
+    fi
+  fi
+fi
+codesign --force --sign "$signing_identity" --entitlements scripts/SnowWord.entitlements "$app"
 codesign --verify --deep --strict "$app"
 if [[ -e "$destination" ]]; then
   mv "$destination" "$staging/Previous.app"

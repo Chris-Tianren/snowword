@@ -4,6 +4,8 @@ import ApplicationServices
 /// Dock geometry is opportunistic. The app falls back to NSScreen.visibleFrame
 /// whenever the window server or Accessibility does not expose a usable span.
 enum DockGeometry {
+    static let minimumReservedHeight: CGFloat = 16
+
     static func bottomSpan(dockPID: pid_t, display: CGRect, bottomInset: CGFloat) -> CGRect? {
         let entries = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
                                                  kCGNullWindowID) as? [[String: Any]] ?? []
@@ -41,7 +43,7 @@ enum DockGeometry {
         guard let span = localBottomSpan(padded, in: display) else { return nil }
         // Item frames can reach above the glass. The reserved screen edge is a
         // better guide to the top when the Dock reserves space below it.
-        guard bottomInset >= 16, abs(bottomInset - span.maxY) <= 20 else { return span }
+        guard bottomInset >= minimumReservedHeight, abs(bottomInset - span.maxY) <= 20 else { return span }
         // The window server puts the visible glass just inside the reserved area.
         let top = bottomInset - 1
         guard top - span.minY >= 18 else { return span }

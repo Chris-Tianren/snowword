@@ -2,6 +2,8 @@ import SpriteKit
 
 /// Stores snow mass above a fixed terrain profile.
 final class SnowPile {
+    static let dockDepthScale: CGFloat = 2.0 / 3.0
+
     struct Push {
         var displaced: CGFloat = 0
         var ejected: CGFloat = 0
@@ -181,8 +183,10 @@ final class SnowPile {
             edgeDistance = max(0, min(x - minX, maxX - x))
             taper = min(14, radius * 0.52)
         case .dock(let radius):
-            edgeDistance = max(0, min(x - minX, maxX - x))
-            taper = radius
+            // The snow crown breaks off on the shoulder. Leave the outer curve
+            // of the Dock exposed instead of painting a long snow ramp over it.
+            edgeDistance = max(0, min(x - minX, maxX - x) - radius * 0.28)
+            taper = radius * 0.48
         default:
             return depth
         }
@@ -344,7 +348,8 @@ final class SnowPile {
         let bankWeight = bankWeights.reduce(0, +)
         var residual = displaced
         for (column, weight) in zip(bank, bankWeights) {
-            let capacity = max(0, min(30 - heights[column], 5)) * step
+            let bankLimit: CGFloat = terrain.isDock ? 30 * Self.dockDepthScale : 30
+            let capacity = max(0, min(bankLimit - heights[column], 5)) * step
             let raised = min(displaced * weight / bankWeight, capacity)
             heights[column] += raised / step
             residual -= raised
@@ -427,7 +432,9 @@ final class SnowPile {
     }
 
     private func capacity(at index: Int, isShelf: Bool) -> CGFloat {
-        isShelf ? 11.5 + driftProfile[index] * 5.5 : 26 + driftProfile[index] * 10
+        if isShelf { return 11.5 + driftProfile[index] * 5.5 }
+        let depth = 26 + driftProfile[index] * 10
+        return terrain.isDock ? depth * Self.dockDepthScale : depth
     }
 
     private func residualHeight(at index: Int, target: CGFloat) -> CGFloat {
@@ -482,12 +489,12 @@ final class SnowPile {
             var capacity = height
             if case .dock(let radius) = terrain {
                 let distance = CGFloat(min(index, heights.count - 1 - index)) * step
-                capacity *= min(1, distance / radius)
+                capacity *= min(1, 0.10 + distance / (radius * 0.78))
             }
             let excess = heights[index] - capacity
             guard excess > 0 else { continue }
             // A loaded Dock shoulder lets go faster, while thin overflow still drifts away.
-            let rate = terrain.isDock ? 0.55 + min(1.5, excess / 12) : 0.55
+            let rate = terrain.isDock ? 0.65 + min(2.9, excess / 5) : 0.55
             let amount = excess * min(1, elapsed * rate)
             heights[index] -= amount
             if index < heights.count / 2 {

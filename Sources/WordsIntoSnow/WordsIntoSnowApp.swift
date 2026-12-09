@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import SpriteKit
 
 @main
@@ -18,7 +19,7 @@ private final class OverlayWindow: NSWindow {
     override var canBecomeMain: Bool { false }
 }
 
-private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+private final class AppDelegate: NSObject, NSApplicationDelegate {
     private let input = InputPanel()
     private let lettering = Lettering()
     private let experience = ExperienceModeController()
@@ -29,18 +30,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     private var scene: SnowScene?
     private var screenNumber: NSNumber?
     private var statusItem: NSStatusItem?
-    private var entryMenuItem: NSMenuItem?
-    private var visibilityMenuItem: NSMenuItem?
-    private var snowfallItem: NSMenuItem?
-    private var snowfieldItem: NSMenuItem?
-    private var clearSnowItem: NSMenuItem?
+    private let statusPanel = StatusPanel()
     private var snowplow: Snowplow?
     private let statusHint = HoverHint()
     private var aboutPanel: AboutPanel?
 #if DEBUG
     private var devPanel: DevPanel?
-    private var devSnowItem: NSMenuItem?
-    private var devDockItem: NSMenuItem?
 #endif
     private var playing = false
     private var sculptureRevealed = false
@@ -51,7 +46,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
 #endif
     }
     private static let introductionCompletedKey = "SnowWordIntroductionCompleted"
+    private static let introductionDockPendingKey = "SnowWordIntroductionDockPending"
     private var introduction: Introduction?
+    private var awaitingIntroductionDock = false
+    private var dockPermissionPanel: DockPermissionPanel?
     private var hasInputSurface = false
     private var overlayHidden = false
     private var displaySuspended = false
@@ -75,8 +73,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         screenNumber = number(of: screen)
         buildMenu()
         buildOverlay(on: screen)
+        experience.onStateChanged = { [weak self] in self?.updateStatusControls() }
         experience.onSuspendDesktop = { [weak self] in self?.suspendDesktopForSnowfield() }
         experience.onRestoreDesktop = { [weak self] in self?.restoreDesktopFromSnowfield(focus: $0) }
+#if DEBUG
+        if devMode {
+            input.enableMiniActions { [weak self] in self?.toggleSnowfield() }
+        }
+#endif
         input.onValidate = { [weak self] in self?.validateDraft($0) }
         input.onSubmit = { [weak self] text in self?.submit(text) }
         input.onHammerShelf = { [weak self] in self?.scene?.shatterAll() }
@@ -97,10 +101,18 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         }
         installMonitors()
         dockTimer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in
-            self?.inspectDock()
+            guard let self else { return }
+            if self.experience.isDesktop, !self.overlayHidden, !self.displaySuspended {
+                self.scene?.recoverRendering()
+            }
+            self.inspectDock()
         }
         if UserDefaults.standard.bool(forKey: Self.introductionCompletedKey) {
             showEntry()
+        } else if UserDefaults.standard.bool(forKey: Self.introductionDockPendingKey) {
+            introduction = .firstLaunch
+            awaitingIntroductionDock = true
+            scene?.setIntroductionSnow(true)
         } else {
             startIntroduction(.firstLaunch)
         }
@@ -110,9 +122,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         inspectDock()
     }
 
-    func applicationDidBecomeActive(_ notification: Notification) { experience.becameActive() }
+    func applicationDidBecomeActive(_ notification: Notification) {
+        statusPanel.focusIfShown()
+        experience.becameActive()
+        if awaitingIntroductionDock { inspectDock(force: true) }
+    }
 
     func applicationDidResignActive(_ notification: Notification) {
+        statusPanel.close()
         if experience.isDesktop { input.applicationLostFocus() }
         else if !experience.awaitingCameraPermission { experience.dismiss() }
     }
@@ -122,47 +139,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         statusItem.button?.image = NSImage(systemSymbolName: "snowflake", accessibilityDescription: "SnowWord")
         statusItem.button?.addTrackingArea(NSTrackingArea(rect: .zero,
             options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil))
-        let menu = NSMenu()
-        let entry = NSMenuItem(title: "Show word input", action: #selector(toggleEntry), keyEquivalent: "")
-        entry.target = self
-        let visibility = NSMenuItem(title: "Hide SnowWord Overlay", action: #selector(toggleOverlay), keyEquivalent: "")
-        visibility.target = self
-        let quit = NSMenuItem(title: "Quit SnowWord", action: #selector(NSApplication.terminate(_:)),
-                              keyEquivalent: "q")
-        quit.target = NSApp
-        menu.autoenablesItems = false
-        menu.addItem(visibility)
-        menu.addItem(entry)
-        menu.addItem(.separator())
-        let snowfield = menu.addItem(withTitle: SnowfieldCopy.enter, action: #selector(toggleSnowfield),
-                                     keyEquivalent: "f")
-        snowfield.target = self
-        snowfield.keyEquivalentModifierMask = [.command, .shift]
-        snowfieldItem = snowfield
-        menu.addItem(.separator())
-        let snowfall = menu.addItem(withTitle: "Turn Snowfall Off", action: #selector(toggleSnowfall), keyEquivalent: "")
-        snowfall.target = self
-        snowfallItem = snowfall
-        let clearSnow = menu.addItem(withTitle: "Clear Snow", action: #selector(Self.clearSnow), keyEquivalent: "")
-        clearSnow.target = self
-        clearSnowItem = clearSnow
-#if DEBUG
-        if devMode {
-            let panel = NSMenuItem(title: "Show Test Panel", action: #selector(showDevPanel), keyEquivalent: "")
-            panel.target = self
-            menu.addItem(panel)
-            addDevMenu(to: menu)
-        }
-#endif
-
-        menu.addItem(.separator())
-        menu.addItem(withTitle: "About", action: #selector(showAbout), keyEquivalent: "").target = self
-        menu.addItem(quit)
-        menu.delegate = self
-        statusItem.menu = menu
-        entryMenuItem = entry
-        visibilityMenuItem = visibility
+        statusItem.button?.target = self
+        statusItem.button?.action = #selector(toggleStatusPanel)
         self.statusItem = statusItem
+        statusPanel.onAction = { [weak self] action in self?.performStatusAction(action) }
 
         let main = NSMenu()
         let appItem = NSMenuItem()
@@ -217,27 +197,44 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         panel.makeKeyAndOrderFront(nil)
     }
 
-    func menuWillOpen(_ menu: NSMenu) {
+    @objc private func toggleStatusPanel() {
+        guard let button = statusItem?.button else { return }
         statusHint.dismiss()
-        entryMenuItem?.title = hasInputSurface ? "Hide word input" : "Show word input"
-        let desktop = experience.isDesktop
-        entryMenuItem?.isEnabled = desktop && introduction == nil && !input.isHidingEntry && (!playing || sculptureRevealed)
-        visibilityMenuItem?.title = overlayHidden ? "Show SnowWord Overlay" : "Hide SnowWord Overlay"
-        visibilityMenuItem?.isEnabled = desktop
-        clearSnowItem?.isEnabled = desktop && snowplow == nil && !displaySuspended
-        snowfallItem?.isEnabled = desktop
-        snowfieldItem?.title = desktop ? SnowfieldCopy.enter : SnowfieldCopy.back
-        snowfieldItem?.isEnabled = desktop ? canEnterSnowfield : experience.state == .snowfield
-        menu.item(withTitle: "About")?.isEnabled = desktop
+        updateStatusControls()
+        statusPanel.toggle(relativeTo: button)
+    }
+
+    private func performStatusAction(_ action: StatusPanel.Action) {
+        switch action {
+        case .desktop:
+            if experience.state == .snowfield { toggleSnowfield() }
+        case .snowfield:
+            if experience.isDesktop { toggleSnowfield() }
+        case .overlay: toggleOverlay()
+        case .input: toggleEntry()
+        case .snowfall: toggleSnowfall()
+        case .clearSnow: clearSnow()
+        case .about: showAbout()
+        case .quit: NSApp.terminate(nil)
 #if DEBUG
-        menu.item(withTitle: "Show Test Panel")?.isEnabled = desktop
-        menu.item(withTitle: "Dev Mode")?.isEnabled = desktop
+        case .showDevPanel: showDevPanel()
+        case .reset: resetForDevelopment()
+        case .introduction: previewIntroduction()
+        case .example: loadExample()
+        case .fillShelf: loadShelfSnow()
+        case .simulateDock: toggleDevDock()
 #endif
-        updateSnowfallControls()
+        }
+        updateStatusControls()
+    }
+
+    private var canToggleEntry: Bool {
+        experience.isDesktop && introduction == nil && !input.isHidingEntry && (!playing || sculptureRevealed)
     }
 
     private var canEnterSnowfield: Bool {
-        !displaySuspended && snowplow == nil && !input.isHidingEntry && snowView?.gestureIsActive != true
+        !awaitingIntroductionDock && !displaySuspended && snowplow == nil
+            && !input.isHidingEntry && snowView?.gestureIsActive != true
     }
 
     @objc private func toggleSnowfield() {
@@ -288,6 +285,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     }
 
     @objc func mouseEntered(with event: NSEvent) {
+        guard !statusPanel.isShown else { return }
 #if DEBUG
         let title = devMode ? "SnowWord · Dev Mode" : "SnowWord"
 #else
@@ -301,24 +299,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     }
 
 #if DEBUG
-    private func addDevMenu(to menu: NSMenu) {
-        let heading = NSMenuItem(title: "Dev Mode", action: nil, keyEquivalent: "")
-        let dev = NSMenu()
-        func add(_ title: String, _ action: Selector) -> NSMenuItem {
-            let item = dev.addItem(withTitle: title, action: action, keyEquivalent: "")
-            item.target = self
-            return item
-        }
-        _ = add("Reset Scene", #selector(resetForDevelopment))
-        _ = add("First Launch Preview", #selector(previewIntroduction))
-        _ = add("Load Example", #selector(loadExample))
-        _ = add("Fill Shelf with Snow", #selector(loadShelfSnow))
-        devSnowItem = add("Pause Snowfall", #selector(toggleSnowfall))
-        devDockItem = add("Simulate Narrow Dock", #selector(toggleDevDock))
-        heading.submenu = dev
-        menu.addItem(heading)
-    }
-
     private func buildDevPanel(on screen: NSScreen) -> DevPanel {
         if let devPanel { return devPanel }
         let panel = DevPanel()
@@ -336,7 +316,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         }
         panel.place(on: screen)
         devPanel = panel
-        updateSnowfallControls()
+        updateStatusControls()
         return panel
     }
 
@@ -396,19 +376,24 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         scene?.setFloor(visibleFrame: local, dock: simulateDock ? simulated : dockSpan)
     }
 
-    private func inspectDock() {
+    private func inspectDock(force: Bool = false) {
         guard experience.isDesktop, !overlayHidden, !displaySuspended,
               let screen = overlay?.screen ?? NSScreen.main else { return }
         updateFloor(on: screen)
-        guard !dockScanPending, !simulateDock, let displayID = number(of: screen) else { return }
+        if simulateDock {
+            if awaitingIntroductionDock { finishIntroduction() }
+            return
+        }
+        guard !dockScanPending, let displayID = number(of: screen) else { return }
         let now = ProcessInfo.processInfo.systemUptime
         let nearDock = NSEvent.mouseLocation.y <= screen.frame.minY + 120
-        guard now - dockLastScan >= (nearDock ? 0.38 : 1.4) else { return }
+        guard force || now - dockLastScan >= (nearDock ? 0.38 : 1.4) else { return }
         dockLastScan = now
         guard let pid = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock")
             .first?.processIdentifier else {
             dockSpan = nil
             updateFloor(on: screen)
+            advanceDockIntroduction(on: screen)
             return
         }
         let display = CGDisplayBounds(displayID.uint32Value)
@@ -422,9 +407,51 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
                 guard let screen = self.overlay?.screen ?? NSScreen.main,
                       self.number(of: screen) == displayID, !self.simulateDock else { return }
                 self.dockSpan = geometry
-                if self.experience.isDesktop { self.updateFloor(on: screen) }
+                if self.experience.isDesktop {
+                    self.updateFloor(on: screen)
+                    self.advanceDockIntroduction(on: screen)
+                }
             }
         }
+    }
+
+    private func advanceDockIntroduction(on screen: NSScreen) {
+        guard awaitingIntroductionDock, !overlayHidden, !displaySuspended else { return }
+        let bottomInset = screen.visibleFrame.minY - screen.frame.minY
+        if dockSpan != nil || bottomInset < DockGeometry.minimumReservedHeight {
+            finishIntroduction()
+            return
+        }
+        let panel: DockPermissionPanel
+        if let existing = dockPermissionPanel {
+            panel = existing
+        } else {
+            panel = DockPermissionPanel()
+            panel.onContinue = { [weak self] in self?.finishIntroduction() }
+            dockPermissionPanel = panel
+        }
+        panel.update(authorized: AXIsProcessTrusted())
+        if !panel.isVisible { panel.present(on: screen) }
+    }
+
+    private func finishIntroduction() {
+        guard let introduction else { return }
+        if introduction == .firstLaunch {
+            UserDefaults.standard.set(true, forKey: Self.introductionCompletedKey)
+            UserDefaults.standard.removeObject(forKey: Self.introductionDockPendingKey)
+        }
+        // If permission was granted in System Settings, leave it in the foreground.
+        let focus = dockPermissionPanel == nil || NSApp.isActive
+        clearDockIntroduction()
+        self.introduction = nil
+        if focus { showEntry() } else { presentInput(focus: false) }
+        scene?.setIntroductionSnow(false)
+    }
+
+    private func clearDockIntroduction() {
+        awaitingIntroductionDock = false
+        dockPermissionPanel?.orderOut(nil)
+        dockPermissionPanel = nil
     }
 
     private func updateShelf(frame: CGRect, motion: InputPanel.SurfaceMotion = .placement) {
@@ -434,7 +461,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     }
 
     private func showEntry() {
-        guard !playing else { return }
+        guard !playing, !awaitingIntroductionDock else { return }
         if overlayHidden { toggleOverlay() }
         NSApp.activate(ignoringOtherApps: true)
         if input.isCompact {
@@ -448,18 +475,21 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         updatePointerRouting()
     }
 
-    private func presentInput(resetDraft: Bool = false) {
+    private func presentInput(resetDraft: Bool = false, focus: Bool = true) {
         if !input.isVisible { input.alphaValue = 0 }
-        input.showEntry(resetDraft: resetDraft, focus: true)
+        input.showEntry(resetDraft: resetDraft, focus: focus)
         hasInputSurface = true
         updateShelf(frame: input.surfaceFrame)
+        updateStatusControls()
     }
 
     @objc private func toggleOverlay() {
         guard experience.isDesktop else { return }
+        defer { updateStatusControls() }
         overlayHidden.toggle()
         input.setSurfaceSuspended(overlayHidden)
         if overlayHidden {
+            dockPermissionPanel?.orderOut(nil)
             snowplow?.stop()
             snowView?.clearGesture()
             scene?.setDisplayPaused(true)
@@ -481,12 +511,13 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         snowplow?.stop()
         if overlayHidden { toggleOverlay() }
         snowView?.clearGesture()
+        clearDockIntroduction()
         introduction = nil
         scene?.reset()
         playing = false
         sculptureRevealed = false
         simulateDock = false
-        updateSnowfallControls()
+        updateStatusControls()
         if let screen = overlay?.screen { input.configure(on: screen, reset: true) }
         NSApp.activate(ignoringOtherApps: true)
         presentInput(resetDraft: true)
@@ -511,7 +542,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     @objc private func toggleSnowfall() {
         guard experience.isDesktop else { return }
         scene?.toggleSnowfall()
-        updateSnowfallControls()
+        updateStatusControls()
     }
 
     @objc private func clearSnow() {
@@ -522,41 +553,53 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
             guard let self else { return }
             self.snowplow = nil
             if !self.playing { self.finishInputAfterSculpture() }
+            self.updateStatusControls()
         }
         snowplow = plow
         plow.start()
+        updateStatusControls()
     }
 
 #if DEBUG
     @objc private func toggleDevDock() {
         guard experience.isDesktop, devMode, let screen = overlay?.screen ?? NSScreen.main else { return }
         simulateDock.toggle()
-        updateSnowfallControls()
+        updateStatusControls()
         updateFloor(on: screen)
         inspectDock()
     }
 #endif
 
-    private func updateSnowfallControls() {
-        let snowfallEnabled = scene?.snowfallEnabled ?? true
-        snowfallItem?.title = snowfallEnabled ? "Turn Snowfall Off" : "Turn Snowfall On"
+    private func updateStatusControls() {
+        let desktop = experience.isDesktop
+        var state = StatusPanel.State()
+        state.desktop = desktop
+        state.snowfield = experience.state == .snowfield
+        state.canEnterSnowfield = desktop && canEnterSnowfield
+        state.overlayVisible = !overlayHidden
+        state.inputVisible = hasInputSurface
+        state.canToggleInput = canToggleEntry
+        state.snowfall = scene?.snowfallEnabled ?? true
+        state.canClearSnow = desktop && snowplow == nil && !displaySuspended
 #if DEBUG
-        devSnowItem?.title = snowfallEnabled ? "Pause Snowfall" : "Resume Snowfall"
-        devDockItem?.state = simulateDock ? .on : .off
-        devPanel?.update(snowfallEnabled: snowfallEnabled, simulatingDock: simulateDock)
+        state.developer = devMode
+        state.simulatesDock = simulateDock
+        devPanel?.update(snowfallEnabled: state.snowfall, simulatingDock: simulateDock)
 #endif
+        statusPanel.update(state)
     }
 
     private func restoreEntry() {
+        defer { updateStatusControls() }
         playing = false
         sculptureRevealed = false
         if let introduction {
+            guard !awaitingIntroductionDock else { return }
             if introduction == .firstLaunch {
-                UserDefaults.standard.set(true, forKey: Self.introductionCompletedKey)
+                UserDefaults.standard.set(true, forKey: Self.introductionDockPendingKey)
             }
-            self.introduction = nil
-            scene?.setIntroductionSnow(false)
-            showEntry()
+            awaitingIntroductionDock = true
+            inspectDock(force: true)
         } else if !input.isSnowplowing {
             finishInputAfterSculpture()
         }
@@ -568,7 +611,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     }
 
     @objc private func toggleEntry() {
-        guard experience.isDesktop, introduction == nil, !input.isHidingEntry, !playing || sculptureRevealed else { return }
+        guard canToggleEntry else { return }
         if hasInputSurface {
             hideInput()
         } else if playing {
@@ -589,6 +632,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
             self.hasInputSurface = false
             self.scene?.setShelf(frame: nil)
             if self.introduction != nil { self.revealIntroduction() }
+            self.updateStatusControls()
         }
     }
 
@@ -600,6 +644,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
 #endif
 
     private func startIntroduction(_ kind: Introduction) {
+        clearDockIntroduction()
         snowplow?.stop()
         if overlayHidden { toggleOverlay() }
         snowView?.clearGesture()
@@ -608,7 +653,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         sculptureRevealed = false
         scene?.reset()
         scene?.setIntroductionSnow(true)
-        updateSnowfallControls()
+        updateStatusControls()
         if hasInputSurface {
             hideInput()
         } else {
@@ -619,13 +664,13 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     private func revealIntroduction() {
         guard let scene, let overlay else { return }
         let desktop = overlay.screen?.visibleFrame ?? overlay.frame
-        let title = "SnowWord"
-        guard let words = try? lettering.makeLayout(for: title, available: desktop.size,
-                                                    heightLimit: scene.letteringHeightLimit), !words.isEmpty else {
+        guard let words = try? lettering.makeIntroduction(available: desktop.size,
+                                                           heightLimit: scene.letteringHeightLimit),
+              !words.isEmpty else {
             restoreEntry()
             return
         }
-        scene.show(words, fadeDuration: 5.5, pointerGlyph: UInt8(title.count))
+        scene.show(words, fadeDuration: 5.5, pointerGlyph: UInt8(Lettering.introductionTitle.count))
     }
 
     private func validateDraft(_ raw: String) -> String? {
@@ -648,12 +693,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
             guard !words.isEmpty else { throw SubmissionError.unsupported }
             playing = true
             sculptureRevealed = false
+            updateStatusControls()
             let reveal: TimeInterval = 2
             input.beginSnowReveal(over: reveal)
             scene.show(words, fadeDuration: reveal) { [weak self] in
                 guard let self else { return }
                 self.sculptureRevealed = true
                 self.input.presentHammer()
+                self.updateStatusControls()
             }
             return nil
         } catch {
@@ -664,19 +711,31 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     private func installMonitors() {
         let movement: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .leftMouseUp,
                                                .rightMouseDragged, .otherMouseDragged]
+        let presses: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         globalPointer = NSEvent.addGlobalMonitorForEvents(
-            matching: movement.union([.leftMouseDown, .rightMouseDown, .otherMouseDown])
+            matching: movement.union(presses)
         ) { [weak self] event in
-            guard let self, self.experience.isDesktop, !self.overlayHidden, !self.displaySuspended else { return }
+            guard let self else { return }
+            if !self.experience.isDesktop { self.experience.mouseDidTakeOver() }
             switch event.type {
             case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+                self.statusPanel.dismissOnOutsidePress(at: NSEvent.mouseLocation)
+                guard self.experience.isDesktop, !self.overlayHidden, !self.displaySuspended else { return }
+                self.input.dismissMiniActions(unlessOver: NSEvent.mouseLocation)
                 self.input.applicationLostFocus()
             default:
                 self.updatePointerRouting()
             }
         }
-        localPointer = NSEvent.addLocalMonitorForEvents(matching: movement) { [weak self] event in
-            self?.updatePointerRouting()
+        localPointer = NSEvent.addLocalMonitorForEvents(matching: movement.union(presses)) { [weak self] event in
+            switch event.type {
+            case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+                let point = event.window?.convertPoint(toScreen: event.locationInWindow) ?? NSEvent.mouseLocation
+                self?.statusPanel.dismissOnOutsidePress(at: point)
+                self?.input.dismissMiniActions(unlessOver: point)
+            default:
+                self?.updatePointerRouting()
+            }
             return event
         }
         let workspace = NSWorkspace.shared.notificationCenter
@@ -699,23 +758,29 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         }
         let windowPoint = overlay.convertPoint(fromScreen: pointer)
         let point = scene.convertPoint(fromView: view.convert(windowPoint, from: nil))
-        let canHit = !input.interactive(at: pointer) && overlay.frame.contains(pointer) && scene.hit(at: point) != nil
+        let canHit = !input.handlesDesktopPointer(at: pointer) && overlay.frame.contains(pointer) && scene.hit(at: point) != nil
         if overlay.ignoresMouseEvents == canHit { overlay.ignoresMouseEvents = !canHit }
     }
 
     @objc private func pause() {
         snowplow?.stop()
         displaySuspended = true
+        statusPanel.close()
+        dockPermissionPanel?.orderOut(nil)
+        input.dismissMiniActions()
         experience.dismiss()
         snowView?.clearGesture()
         scene?.setDisplayPaused(true)
         overlay?.ignoresMouseEvents = true
+        updateStatusControls()
     }
 
     @objc private func resume() {
         displaySuspended = false
         scene?.setDisplayPaused(overlayHidden || !experience.isDesktop)
         updatePointerRouting()
+        if awaitingIntroductionDock { inspectDock(force: true) }
+        updateStatusControls()
     }
 
     func applicationDidChangeScreenParameters(_ notification: Notification) {

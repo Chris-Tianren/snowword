@@ -143,7 +143,7 @@ final class AirDebugView: NSVisualEffectView {
         case "Stroke": toggle("在有效采样之间插值", \.interpolate)
         case "Layers":
             for (title,key): (String,WritableKeyPath<AirLayers,Bool>) in [
-                ("显示全屏摄像头底图",\.camera),("放大活动区，与雪面落点对齐",\.aligned),
+                ("显示全屏摄像头底图",\.camera),("等比放大活动区",\.aligned),
                 ("骨骼与关键点",\.skeleton),("原始指尖（橙色）",\.raw),("滤波位置（青色）",\.filtered),
                 ("原始映射轨迹",\.rawTrace),("滤波轨迹",\.filteredTrace),("落笔 / 抬笔",\.state),("有效活动区域",\.region)
             ] {

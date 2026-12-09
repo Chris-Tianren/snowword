@@ -30,12 +30,17 @@ final class InputPanel: NSPanel, NSTextFieldDelegate {
     }
 
     private let glass = FrostedCapsule()
+    private let miniEdgeFrost = GlassEdgeFrost(shape: .mini)
     private let host = GlassHandle()
     private let crystal = FrostedCapsule(ice: true)
     private let tether = GlassTether()
     private let minimizeButton = FloatingSnowButton()
     private let clearButton = FloatingSnowButton()
     private let hoverHint = HoverHint()
+    private let preferences: UserDefaults
+    private static let miniHintDismissedKey = "SnowWordMiniModesHintDismissed"
+    private var miniModeHint: MiniModeHintPanel?
+    private var miniActions: MiniActionsPanel?
     private var editorTrailing: NSLayoutConstraint?
     private var draftValidation: DispatchWorkItem?
     private var showingSnow = false
@@ -93,7 +98,8 @@ final class InputPanel: NSPanel, NSTextFieldDelegate {
     override var canBecomeKey: Bool { isEditing }
     override var canBecomeMain: Bool { false }
 
-    init() {
+    init(preferences: UserDefaults = .standard) {
+        self.preferences = preferences
         super.init(contentRect: CGRect(x: 0, y: 0, width: Self.preferredWidth, height: Self.height),
                    styleMask: [.borderless], backing: .buffered, defer: false)
         isOpaque = false
@@ -114,7 +120,20 @@ final class InputPanel: NSPanel, NSTextFieldDelegate {
         }
     }
 
+    func enableMiniActions(onDrawing: @escaping () -> Void) {
+        let panel = MiniActionsPanel()
+        panel.onKeyboard = { [weak self] in self?.expandEntry() }
+        panel.onDrawing = onDrawing
+        miniActions = panel
+    }
+
+    func dismissMiniActions(unlessOver point: CGPoint? = nil) {
+        guard let miniActions, point.map({ miniActions.contains($0) || interactive(at: $0) }) != true else { return }
+        miniActions.dismiss()
+    }
+
     func showEntry(resetDraft: Bool = false, focus: Bool) {
+        miniModeHint?.dismiss()
         if isHidingEntry {
             isHidingEntry = false
             restoreFullSize()
@@ -153,6 +172,7 @@ final class InputPanel: NSPanel, NSTextFieldDelegate {
     func beginSnowReveal(over duration: TimeInterval) {
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         showingSnow = true
+        miniEdgeFrost.resetFormation()
         hideEditor(duration: reduceMotion ? 0 : 0.13)
         ignoresMouseEvents = true
         submittedPrompt.reveal(over: duration, animated: !reduceMotion)
@@ -187,9 +207,10 @@ final class InputPanel: NSPanel, NSTextFieldDelegate {
         } else if gesture == nil, dockedEdge == nil {
             motionTimer?.invalidate()
             motionTimer = nil
-            dockAtDefaultCorner()
+            dockAtDefaultPosition()
         } else {
             styleCompactGlass(animated: true)
+            if isCompact { miniEdgeFrost.beginFormation() }
         }
     }
 
@@ -214,6 +235,9 @@ final class InputPanel: NSPanel, NSTextFieldDelegate {
         guard !isHidingEntry else { return }
         let text = showingSnow ? "" : draft
         isHidingEntry = true
+        miniModeHint?.dismiss()
+        miniEdgeFrost.resetFormation()
+        dismissMiniActions()
         draftValidation?.cancel()
         showingSnow = false
         submittedPrompt.dismiss()
@@ -243,6 +267,7 @@ final class InputPanel: NSPanel, NSTextFieldDelegate {
     }
 
     func showRestoredHammer(available: Bool) {
+        miniEdgeFrost.resetFormation()
         showingSnow = true
         isCompact = true
         hideEditor(duration: 0)
@@ -261,6 +286,8 @@ final class InputPanel: NSPanel, NSTextFieldDelegate {
         guard isVisible, isCompact, !compactButton.isHidden, !surfaceSuspended,
               !isHidingEntry, motionTimer == nil, gesture == nil else { return nil }
         snowplowHome = surfaceFrame
+        miniModeHint?.dismiss()
+        dismissMiniActions()
         frostedHover(false, animated: false)
         hoverHint.dismiss()
         ignoresMouseEvents = true
@@ -312,6 +339,9 @@ final class InputPanel: NSPanel, NSTextFieldDelegate {
     func configure(on screen: NSScreen, reset: Bool = false) {
         let work = screen.visibleFrame
         if reset {
+            miniModeHint?.dismiss()
+            miniEdgeFrost.resetFormation()
+            dismissMiniActions()
             motionTimer?.invalidate()
             motionTimer = nil
             gesture = nil
@@ -386,7 +416,10 @@ final class InputPanel: NSPanel, NSTextFieldDelegate {
 
     func setSurfaceSuspended(_ suspended: Bool) {
         surfaceSuspended = suspended
+        miniEdgeFrost.setSuspended(suspended)
         if suspended {
+            miniModeHint?.dismiss()
+            dismissMiniActions()
             hoverHint.dismiss()
             gesture = nil
             frostedHover(false, animated: false)
@@ -439,7 +472,7 @@ final class InputPanel: NSPanel, NSTextFieldDelegate {
     private func styleCompactGlass(animated: Bool) {
         NSAnimationContext.runAnimationGroup { context in
             context.duration = animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0.18 : 0
-            glass.setClear(!showingSnow, icy: compactHovered && !showingSnow)
+            glass.setClear(!showingSnow)
         }
         compactButton.setHoverRing(showingSnow && compactHovered)
     }
@@ -456,7 +489,7 @@ final class InputPanel: NSPanel, NSTextFieldDelegate {
     }
 
     private func configureCompactControl() {
-        let label = showingSnow ? "Shatter Snow Words" : "Open Snow Input"
+        let label = showingSnow ? "Shatter Snow Words" : (miniActions == nil ? "Open Snow Input" : "Show SnowWord Actions")
         configureButton(compactButton, symbol: showingSnow ? "hammer" : "snowflake",
                         label: label, size: 19, action: #selector(activateCompactControl),
                         help: showingSnow ? "Snow Hammer" : "Snow Input")
@@ -474,6 +507,7 @@ final class InputPanel: NSPanel, NSTextFieldDelegate {
         let windowPoint = convertPoint(fromScreen: point)
         clearButton.setHoverRing(!surfaceSuspended && isVisible && buttonContains(clearButton, windowPoint: windowPoint))
         guard !surfaceSuspended, !isSnowplowing, isVisible, isEditing || isCompact else {
+            dismissMiniActions()
             hoverHint.dismiss()
             ignoresMouseEvents = true
             return
@@ -483,6 +517,16 @@ final class InputPanel: NSPanel, NSTextFieldDelegate {
         let inside = interactive(at: point)
         if ignoresMouseEvents == inside { ignoresMouseEvents = !inside }
         if isCompact {
+            if !showingSnow, !compactButton.isHidden {
+                miniActions?.update(pointer: point, onMini: inside, mini: surfaceFrame, desktop: usableDisplay)
+                if let miniModeHint {
+                    if !miniModeHint.isVisible { showMiniModeHint() }
+                    if let top = visibleMiniActionsTop {
+                        miniModeHint.place(near: surfaceFrame, in: usableDisplay, above: top)
+                    }
+                    miniModeHint.updatePointer(at: point)
+                }
+            }
             frostedHover(inside)
             return
         }
@@ -493,7 +537,8 @@ final class InputPanel: NSPanel, NSTextFieldDelegate {
     private func updateHoverHint(at point: CGPoint) {
         let button: FloatingSnowButton?
         if isCompact {
-            button = buttonContains(compactButton, windowPoint: point) ? compactButton : nil
+            let showHint = showingSnow || miniActions == nil
+            button = showHint && buttonContains(compactButton, windowPoint: point) ? compactButton : nil
         } else if buttonContains(clearButton, windowPoint: point) {
             button = clearButton
         } else if crystalPresented && crystalProgress >= 0.99 && crystal.frame.contains(point) {
@@ -519,13 +564,15 @@ final class InputPanel: NSPanel, NSTextFieldDelegate {
             shouldDockAfterExpansion = true
         } else {
             gesture = nil
-            dockAtDefaultCorner()
+            dockAtDefaultPosition()
         }
     }
 
-    private func dockAtDefaultCorner() {
-        let x = currentDisplay.maxX - GlassEdge.clearance - Self.compactSize.width / 2
-        collapse(to: GlassEdge.bottomRight(size: Self.compactSize, in: movementArea(at: x)), edge: .bottom)
+    private func dockAtDefaultPosition() {
+        let center = GlassEdge.defaultMiniCenter(size: Self.compactSize, in: usableDisplay)
+        let destination = GlassEdge.place(size: Self.compactSize, around: center,
+                                         in: movementArea(at: center.x), edge: .right)
+        collapse(to: destination, edge: .right)
     }
 
     @discardableResult
@@ -548,7 +595,11 @@ final class InputPanel: NSPanel, NSTextFieldDelegate {
         return true
     }
 
-    func interactive(at point: CGPoint) -> Bool {
+    func handlesDesktopPointer(at point: CGPoint) -> Bool {
+        interactive(at: point) || miniActions?.contains(point) == true
+    }
+
+    private func interactive(at point: CGPoint) -> Bool {
         guard !surfaceSuspended, !isSnowplowing, isVisible else { return false }
         guard isEditing || isCompact else { return false }
         let shape: CGRect
@@ -679,6 +730,8 @@ final class InputPanel: NSPanel, NSTextFieldDelegate {
         let delta = CGPoint(x: point.x - drag.pointer.x, y: point.y - drag.pointer.y)
         guard drag.moved || hypot(delta.x, delta.y) >= 4 else { return }
         if !drag.moved {
+            miniModeHint?.dismiss()
+            dismissMiniActions()
             frostedHover(false, animated: false)
             presentCrystal(false, animated: false)
         }
@@ -723,7 +776,9 @@ final class InputPanel: NSPanel, NSTextFieldDelegate {
 
     private func collapse(to destination: CGRect, edge: GlassEdge?) {
         guard motionTimer == nil else { return }
+        let firstShrinkCandidate = !isCompact && isEditing && !showingSnow
         dockedEdge = edge
+        dismissMiniActions()
         frostedHover(false, animated: false)
         presentCrystal(false, animated: false)
         if !isCompact {
@@ -739,6 +794,7 @@ final class InputPanel: NSPanel, NSTextFieldDelegate {
         morph(to: destination) { [weak self] in
             guard let self else { return }
             self.styleCompactGlass(animated: false)
+            if !self.showingSnow { self.miniEdgeFrost.beginFormation() }
             if self.compactButton.isHidden {
                 self.compactButton.alphaValue = 0
                 self.compactButton.isHidden = false
@@ -747,13 +803,33 @@ final class InputPanel: NSPanel, NSTextFieldDelegate {
                     self.compactButton.animator().alphaValue = 1
                 }
             }
+            if firstShrinkCandidate || self.miniModeHint != nil { self.showMiniModeHint() }
         }
+    }
+
+    private var visibleMiniActionsTop: CGFloat? {
+        guard let miniActions, miniActions.isVisible else { return nil }
+        return miniActions.frame.maxY
+    }
+
+    private func showMiniModeHint() {
+        guard isVisible, isCompact, !surfaceSuspended, !showingSnow,
+              !preferences.bool(forKey: Self.miniHintDismissedKey) else { return }
+        let hint = miniModeHint ?? MiniModeHintPanel()
+        hint.onClose = { [weak self] in
+            self?.preferences.set(true, forKey: Self.miniHintDismissedKey)
+            self?.miniModeHint = nil
+        }
+        miniModeHint = hint
+        hint.present(near: surfaceFrame, in: usableDisplay, above: visibleMiniActionsTop)
     }
 
     @objc private func activateCompactControl() {
         guard isCompact, motionTimer == nil, !surfaceSuspended, !isSnowplowing else { return }
         if showingSnow {
             if compactButton.isEnabled { onHammerShelf?() }
+        } else if let miniActions {
+            miniActions.show(near: surfaceFrame, in: usableDisplay)
         } else {
             expandEntry()
         }
@@ -761,6 +837,9 @@ final class InputPanel: NSPanel, NSTextFieldDelegate {
 
     func expandEntry() {
         guard isCompact, !showingSnow, motionTimer == nil, !surfaceSuspended, !isSnowplowing else { return }
+        miniModeHint?.dismiss()
+        dismissMiniActions()
+        miniEdgeFrost.resetFormation()
         NSApp.activate(ignoringOtherApps: true)
         let target = defaultEntryFrame
         let center = CGPoint(x: target.midX, y: target.midY)
@@ -817,7 +896,7 @@ final class InputPanel: NSPanel, NSTextFieldDelegate {
 
     @objc private func minimizeEntry() {
         guard !isCompact, isEditing else { return }
-        dockAtDefaultCorner()
+        dockAtDefaultPosition()
     }
 
     func control(_ control: NSControl, textView: NSTextView,
@@ -965,6 +1044,9 @@ final class InputPanel: NSPanel, NSTextFieldDelegate {
         contentView = host
         host.addSubview(tether)
         host.addSubview(glass)
+        miniEdgeFrost.autoresizingMask = [.width, .height]
+        miniEdgeFrost.frame = glass.bounds
+        glass.addSubview(miniEdgeFrost)
         crystal.isHidden = true
         host.addSubview(crystal)
         configureButton(minimizeButton, symbol: "minus", label: "Minimize Snow Input", size: 12,

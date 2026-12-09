@@ -2,22 +2,16 @@ import AppKit
 import MetalKit
 
 final class SnowfieldCanvas: MTKView, MTKViewDelegate {
-    var mouseDrawing = true {
-        didSet {
-            guard oldValue != mouseDrawing else { return }
-            brush.receive(.ended(nil))
-            window?.invalidateCursorRects(for: self)
-        }
-    }
+#if DEBUG
+    private(set) var renderedFrames = 0
     private(set) var lastSubmitTime: Double?
     private(set) var sampleToSubmitMS: Double?
     var pendingCaptureTime: Double?
+#endif
+
     func configureStroke(_ tuning: AirTuning) {
-        brush.spacing = tuning.spacing
-        brush.interpolate = tuning.interpolate
-        brush.minMove = tuning.minMove
+        brush.airTuning = tuning
     }
-    private(set) var renderedFrames = 0
     private let material: SnowfieldMaterial
     private let relief: MTLTexture
     private(set) var brush: SnowfieldBrush
@@ -25,20 +19,9 @@ final class SnowfieldCanvas: MTKView, MTKViewDelegate {
     private var redrawPending = false
     var acceptsStrokes = false {
         didSet {
-            if !acceptsStrokes { brush.receive(.ended(nil)) }
+            if !acceptsStrokes { brush.endStrokes() }
         }
     }
-
-    private static let fingertip = NSCursor(image: NSImage(size: CGSize(width: 20, height: 20), flipped: false) { _ in
-        let ring = NSBezierPath(ovalIn: CGRect(x: 6, y: 6, width: 8, height: 8))
-        ring.lineWidth = 2.2
-        NSColor.white.withAlphaComponent(0.70).setStroke()
-        ring.stroke()
-        ring.lineWidth = 0.85
-        NSColor(srgbRed: 0.25, green: 0.42, blue: 0.58, alpha: 0.37).setStroke()
-        ring.stroke()
-        return true
-    }, hotSpot: CGPoint(x: 10, y: 10))
 
     init(frame: CGRect, material: SnowfieldMaterial) throws {
         self.material = material
@@ -65,17 +48,17 @@ final class SnowfieldCanvas: MTKView, MTKViewDelegate {
     override var isFlipped: Bool { true }
 
     override func resetCursorRects() {
-        if mouseDrawing { addCursorRect(bounds, cursor: Self.fingertip) }
+        addCursorRect(bounds, cursor: .arrow)
     }
 
     override func mouseDown(with event: NSEvent) {
-        if mouseDrawing { receive(.began(position(for: event))) }
+        receive(.began(position(for: event)))
     }
     override func mouseDragged(with event: NSEvent) {
-        if mouseDrawing { receive(.moved(position(for: event))) }
+        receive(.moved(position(for: event)))
     }
     override func mouseUp(with event: NSEvent) {
-        if mouseDrawing { receive(.ended(position(for: event))) }
+        receive(.ended(position(for: event)))
     }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
@@ -84,21 +67,27 @@ final class SnowfieldCanvas: MTKView, MTKViewDelegate {
         return CGPoint(x: point.x / bounds.width, y: point.y / bounds.height)
     }
 
-    func receive(_ sample: SnowfieldStrokeSample, captured: Double? = nil) {
-        guard acceptsStrokes, brush.receive(sample) else { return }
+    func receive(_ sample: SnowfieldStrokeSample, from input: SnowfieldInput = .pointer, captured: Double? = nil) {
+        guard acceptsStrokes, brush.receive(sample, from: input) else { return }
+#if DEBUG
         pendingCaptureTime = captured
+#endif
         needsDisplay = true
     }
 
     func erase(from start: CGPoint, to end: CGPoint, footprint: SnowfieldPalmFootprint, captured: Double? = nil) {
         guard acceptsStrokes, brush.erase(from: start, to: end, footprint: footprint) else { return }
+#if DEBUG
         pendingCaptureTime = captured
+#endif
         needsDisplay = true
     }
 
     func smoothSnow() {
         guard acceptsStrokes else { return }
+#if DEBUG
         pendingCaptureTime = nil
+#endif
         brush.clear()
         needsDisplay = true
     }
@@ -139,11 +128,13 @@ final class SnowfieldCanvas: MTKView, MTKViewDelegate {
         }
         buffer.present(drawable)
         buffer.commit()
+#if DEBUG
         let submitted = ProcessInfo.processInfo.systemUptime
         lastSubmitTime = submitted
         sampleToSubmitMS = pendingCaptureTime.map { (submitted-$0)*1000 }
         pendingCaptureTime = nil
         renderedFrames &+= 1
+#endif
     }
 
     func tearDown() {

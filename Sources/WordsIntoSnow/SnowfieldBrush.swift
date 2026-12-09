@@ -8,6 +8,8 @@ enum SnowfieldStrokeSample {
     case ended(CGPoint?)
 }
 
+enum SnowfieldInput { case pointer, air }
+
 /// Half-width and half-length axes of the palm, in normalized canvas coordinates.
 struct SnowfieldPalmFootprint {
     let across: CGPoint
@@ -34,9 +36,16 @@ struct SnowfieldBrush {
     private var initial: [Float16]
     private var closest: [Float16]
     private var strokeIDs: [UInt32]
-    private var strokeID: UInt32 = 0
-    private var previous: CGPoint?
-    private var distanceToDab = 2.3
+    private struct Stroke {
+        var id: UInt32 = 0
+        var previous: CGPoint?
+        var distanceToDab = 0.0
+    }
+
+    var airTuning = AirTuning()
+    private var nextStrokeID: UInt32 = 0
+    private var pointer = Stroke()
+    private var air = Stroke()
 
     init(extent: CGSize) {
         self.extent = extent
@@ -53,30 +62,37 @@ struct SnowfieldBrush {
     }
 
     @discardableResult
-    mutating func receive(_ sample: SnowfieldStrokeSample) -> Bool {
+    mutating func receive(_ sample: SnowfieldStrokeSample, from input: SnowfieldInput = .pointer) -> Bool {
+        var stroke = input == .air ? air : pointer
+        defer {
+            switch input {
+            case .pointer: pointer = stroke
+            case .air: air = stroke
+            }
+        }
+        let spacing = input == .air ? airTuning.spacing : self.spacing
+        let interpolate = input == .air ? airTuning.interpolate : self.interpolate
+        let minMove = input == .air ? airTuning.minMove : self.minMove
         switch sample {
         case .began(let position):
-            guard let point = point(for: position) else { previous = nil; return false }
-            strokeID &+= 1
-            if strokeID == 0 {
+            guard let point = point(for: position) else { stroke.previous = nil; return false }
+            nextStrokeID &+= 1
+            if nextStrokeID == 0 {
                 strokeIDs = .init(repeating: 0, count: width * height)
-                strokeID = 1
+                nextStrokeID = 1
             }
-            previous = point
-            distanceToDab = spacing
-            dab(at: point)
+            stroke = Stroke(id: nextStrokeID, previous: point, distanceToDab: spacing)
+            dab(at: point, strokeID: stroke.id)
             return true
         case .moved(let position):
-            return point(for: position).map { trace(to: $0) } ?? false
+            guard let point = point(for: position) else { return false }
+            return trace(to: point, stroke: &stroke, spacing: spacing, interpolate: interpolate, minMove: minMove)
         case .ended(let position):
-            if let position, let point = point(for: position), previous != nil {
-                trace(to: point)
-                dab(at: point)
-                previous = nil
-                return true
-            }
-            previous = nil
-            return false
+            defer { stroke.previous = nil }
+            guard let position, let point = point(for: position), stroke.previous != nil else { return false }
+            trace(to: point, stroke: &stroke, spacing: spacing, interpolate: interpolate, minMove: minMove)
+            dab(at: point, strokeID: stroke.id)
+            return true
         }
     }
 
@@ -140,8 +156,13 @@ struct SnowfieldBrush {
         return changed
     }
 
+    mutating func endStrokes() {
+        pointer.previous = nil
+        air.previous = nil
+    }
+
     mutating func clear() {
-        previous = nil
+        endStrokes()
         heights = .init(repeating: 0, count: width * height)
         dirtyRegion = CGRect(x: 0, y: 0, width: width, height: height)
     }
@@ -158,29 +179,30 @@ struct SnowfieldBrush {
     }
 
     @discardableResult
-    private mutating func trace(to end: CGPoint) -> Bool {
-        guard let start = previous else { return false }
+    private mutating func trace(to end: CGPoint, stroke: inout Stroke, spacing: Double,
+                                interpolate: Bool, minMove: Double) -> Bool {
+        guard let start = stroke.previous else { return false }
         let dx = end.x - start.x
         let dy = end.y - start.y
         let length = hypot(dx, dy)
         guard length > 0, length >= minMove else { return false }
         if !interpolate {
-            dab(at: end)
-            previous = end
+            dab(at: end, strokeID: stroke.id)
+            stroke.previous = end
             return true
         }
-        let sampled = distanceToDab <= length
-        while distanceToDab <= length {
-            let t = distanceToDab / length
-            dab(at: CGPoint(x: start.x + dx * t, y: start.y + dy * t))
-            distanceToDab += spacing
+        let sampled = stroke.distanceToDab <= length
+        while stroke.distanceToDab <= length {
+            let t = stroke.distanceToDab / length
+            dab(at: CGPoint(x: start.x + dx * t, y: start.y + dy * t), strokeID: stroke.id)
+            stroke.distanceToDab += spacing
         }
-        distanceToDab -= length
-        previous = end
+        stroke.distanceToDab -= length
+        stroke.previous = end
         return sampled
     }
 
-    private mutating func dab(at point: CGPoint) {
+    private mutating func dab(at point: CGPoint, strokeID: UInt32) {
         let scaleX = CGFloat(width) / extent.width
         let scaleY = CGFloat(height) / extent.height
         let centerX = point.x * scaleX - 0.5

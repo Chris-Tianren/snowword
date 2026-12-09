@@ -4,9 +4,12 @@ import QuartzCore
 final class ExperienceModeController {
     enum State { case desktop, entering, snowfield, exiting }
 
-    private(set) var state: State = .desktop
+    private(set) var state: State = .desktop {
+        didSet { onStateChanged?() }
+    }
     var isDesktop: Bool { state == .desktop }
     var presentationFrame: CGRect? { window?.frame }
+    var onStateChanged: (() -> Void)?
     var onSuspendDesktop: (() -> Void)?
     var onRestoreDesktop: ((_ restoreFocus: Bool) -> Void)?
 
@@ -16,6 +19,7 @@ final class ExperienceModeController {
 
     var awaitingCameraPermission: Bool { window?.air.awaitingPermission == true }
     func becameActive() { window?.air.becameActive() }
+    func mouseDidTakeOver() { window?.air.mouseDidTakeOver() }
 
     func enter(on screen: NSScreen, devMode: Bool = false) throws {
         guard isDesktop else { return }
@@ -92,7 +96,7 @@ final class ExperienceModeController {
 enum SnowfieldCopy {
     private static let chinese = Locale.preferredLanguages.first?.hasPrefix("zh") == true
     static let enter = chinese ? "进入雪原" : "Enter Snowfield"
-    static let back = chinese ? "返回桌面" : "Return to Desktop"
+    static let back = chinese ? "返回雪景" : "Return to Snowscape"
     static let smooth = chinese ? "抚平雪地" : "Smooth Snow"
     static let unavailable = chinese ? "暂时无法打开雪原" : "Snowfield is unavailable"
 }
@@ -101,7 +105,7 @@ final class SnowfieldWindow: NSWindow {
     let canvas: SnowfieldCanvas
     let air: AirInputView
     let field: NSView
-    private let back = NSButton(title: SnowfieldCopy.back, target: nil, action: nil)
+    private let back = NSButton()
     private let smooth = NSButton(title: SnowfieldCopy.smooth, target: nil, action: nil)
     var onExit: (() -> Void)?
 
@@ -139,8 +143,13 @@ final class SnowfieldWindow: NSWindow {
         field.addSubview(canvas)
 
         let top = screen.safeAreaInsets.top + 22
-        let backGlass = addControl(back, symbol: "arrow.left", action: #selector(leaveSnowfield))
-        let smoothGlass = addControl(smooth, symbol: "wind", action: #selector(smoothSnow))
+        back.title = ""
+        back.setAccessibilityLabel(SnowfieldCopy.back)
+        back.toolTip = "\(SnowfieldCopy.back) (Esc)"
+        let backGlass = addControl(back, image: Self.backIcon(), action: #selector(leaveSnowfield))
+        let smoothIcon = NSImage(systemSymbolName: "wind", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 12, weight: .medium))
+        let smoothGlass = addControl(smooth, image: smoothIcon, action: #selector(smoothSnow))
         NSLayoutConstraint.activate([
             backGlass.leadingAnchor.constraint(equalTo: field.leadingAnchor, constant: 24),
             backGlass.topAnchor.constraint(equalTo: field.topAnchor, constant: top),
@@ -148,14 +157,36 @@ final class SnowfieldWindow: NSWindow {
             smoothGlass.topAnchor.constraint(equalTo: field.topAnchor, constant: top)
         ])
         field.addSubview(air)
+        air.placeCameraControl(before: smoothGlass)
         setInteractive(false)
     }
 
-    private func addControl(_ button: NSButton, symbol: String, action: Selector) -> FrostedCapsule {
+    private static func backIcon() -> NSImage {
+        let arrow = NSImage(systemSymbolName: "arrow.left", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
+        let image = NSImage(size: NSSize(width: 49, height: 17), flipped: false) { _ in
+            arrow?.draw(in: CGRect(x: 0, y: 2, width: 14, height: 13))
+            let key = CGRect(x: 21, y: 0.7, width: 27, height: 15.6)
+            let border = NSBezierPath(roundedRect: key, xRadius: 3.5, yRadius: 3.5)
+            NSColor.black.withAlphaComponent(0.58).setStroke()
+            border.lineWidth = 0.8
+            border.stroke()
+            let letters = NSAttributedString(string: "esc", attributes: [
+                .font: NSFont.monospacedSystemFont(ofSize: 9, weight: .medium),
+                .foregroundColor: NSColor.black
+            ])
+            let size = letters.size()
+            letters.draw(at: CGPoint(x: key.midX - size.width / 2, y: key.midY - size.height / 2))
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
+
+    private func addControl(_ button: NSButton, image: NSImage?, action: Selector) -> FrostedCapsule {
         let glass = FrostedCapsule()
-        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-        button.image = image?.withSymbolConfiguration(.init(pointSize: 12, weight: .medium))
-        button.imagePosition = .imageLeading
+        button.image = image
+        button.imagePosition = button.title.isEmpty ? .imageOnly : .imageLeading
         button.imageHugsTitle = true
         button.font = .systemFont(ofSize: 13, weight: .medium)
         button.contentTintColor = NSColor(srgbRed: 0.23, green: 0.32, blue: 0.41, alpha: 1)
@@ -193,11 +224,20 @@ final class SnowfieldWindow: NSWindow {
 #endif
 
     override func resignKey() {
+        canvas.receive(.ended(nil))
         air.breakStroke()
         super.resignKey()
     }
 
     override func sendEvent(_ event: NSEvent) {
+        switch event.type {
+        case .mouseMoved, .leftMouseDown, .leftMouseDragged, .leftMouseUp,
+             .rightMouseDown, .rightMouseDragged, .rightMouseUp,
+             .otherMouseDown, .otherMouseDragged, .otherMouseUp, .scrollWheel:
+            air.mouseDidTakeOver()
+        default:
+            break
+        }
 #if DEBUG
         if air.handleSpace(event) { return }
         if event.type == .keyDown, event.charactersIgnoringModifiers?.lowercased() == "g",

@@ -1,35 +1,162 @@
 import AppKit
 import AVFoundation
+import QuartzCore
 
 private func airText(_ english: String, _ chinese: String) -> String {
     Locale.preferredLanguages.first?.hasPrefix("zh") == true ? chinese : english
 }
 
-private final class TipShadow: NSView {
+final class EraseHintView: NSView {
+    let illustration = NSImageView()
+    var onCompleted: (() -> Void)?
+    private var timer: Timer?
+    private let slideKey = "eraseHintSlide"
+
+    private var offscreenOffset: CGFloat {
+        (superview?.bounds.maxX ?? frame.maxX) - frame.minX + 2
+    }
+
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func reveal() {
+        guard isHidden else { return }
+        superview?.layoutSubtreeIfNeeded()
+        let reducedMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let duration: TimeInterval = reducedMotion ? 0 : 0.40
+        isHidden = false
+        illustration.animates = !reducedMotion
+        if !reducedMotion {
+            let slide = CAKeyframeAnimation(keyPath: "transform.translation.x")
+            slide.values = [NSNumber(value: Double(offscreenOffset)), -9, 0]
+            slide.keyTimes = [0, 0.77, 1]
+            slide.timingFunctions = [CAMediaTimingFunction(name: .easeOut),
+                                     CAMediaTimingFunction(name: .easeInEaseOut)]
+            slide.duration = duration
+            layer?.add(slide, forKey: slideKey)
+        }
+        schedule(after: duration + 8) {
+            $0.onCompleted?()
+            $0.slideOut()
+        }
+    }
+
+    func dismiss() {
+        timer?.invalidate()
+        timer = nil
+        illustration.animates = false
+        layer?.removeAnimation(forKey: slideKey)
+        isHidden = true
+    }
+
+    private func slideOut() {
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            dismiss()
+            return
+        }
+        let slide = CABasicAnimation(keyPath: "transform.translation.x")
+        slide.fromValue = NSNumber(value: 0)
+        slide.toValue = NSNumber(value: Double(offscreenOffset))
+        slide.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        slide.duration = 0.28
+        slide.fillMode = .forwards
+        slide.isRemovedOnCompletion = false
+        layer?.add(slide, forKey: slideKey)
+        schedule(after: slide.duration) { $0.dismiss() }
+    }
+
+    private func schedule(after delay: TimeInterval, _ action: @escaping (EraseHintView) -> Void) {
+        timer?.invalidate()
+        let next = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
+            if let self { action(self) }
+        }
+        timer = next
+        RunLoop.main.add(next, forMode: .common)
+    }
+
+    deinit { timer?.invalidate() }
+}
+
+private final class GestureInfoButton: NSButton {
+    var onHoverChanged: ((Bool) -> Void)?
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        // The visible-rect option keeps the tracking area aligned through layout.
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                                       owner: self, userInfo: nil))
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func mouseEntered(with event: NSEvent) { onHoverChanged?(true) }
+    override func mouseExited(with event: NSEvent) { onHoverChanged?(false) }
+}
+
+final class AirCursor: NSView {
+    var isWriting = false {
+        didSet { if oldValue != isWriting { needsDisplay = true } }
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
     override func draw(_ dirtyRect: NSRect) {
-        let ink = NSColor(srgbRed: 0.23, green: 0.35, blue: 0.48, alpha: 0.34)
-        NSGradient(colors: [ink, ink.withAlphaComponent(0)])?.draw(in: bounds, relativeCenterPosition: .zero)
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+        let edge = NSColor(srgbRed: 0.22, green: 0.39, blue: 0.55, alpha: 0.90)
+        guard isWriting else {
+            // The open center keeps the target on the snow visible before contact.
+            let ring = NSBezierPath(ovalIn: CGRect(x: center.x - 6.5, y: center.y - 6.5, width: 13, height: 13))
+            ring.lineWidth = 2.7
+            NSColor.white.withAlphaComponent(0.92).setStroke()
+            ring.stroke()
+            ring.lineWidth = 1.1
+            edge.setStroke()
+            ring.stroke()
+            return
+        }
+
+        let tip = NSBezierPath()
+        tip.move(to: CGPoint(x: center.x, y: center.y + 6.5))
+        tip.line(to: CGPoint(x: center.x + 5.5, y: center.y + 2))
+        tip.line(to: CGPoint(x: center.x + 4, y: center.y - 3.5))
+        tip.line(to: CGPoint(x: center.x, y: center.y - 6.5))
+        tip.line(to: CGPoint(x: center.x - 4, y: center.y - 3.5))
+        tip.line(to: CGPoint(x: center.x - 5.5, y: center.y + 2))
+        tip.close()
+        tip.lineJoinStyle = .round
+
+        let lower = NSColor(srgbRed: 0.60, green: 0.80, blue: 0.93, alpha: 1)
+        NSGradient(starting: .white, ending: lower)?.draw(in: tip, angle: -90)
+        tip.lineWidth = 2.8
+        NSColor.white.withAlphaComponent(0.92).setStroke()
+        tip.stroke()
+        tip.lineWidth = 1.05
+        edge.setStroke()
+        tip.stroke()
+
+        let facet = NSBezierPath()
+        facet.move(to: CGPoint(x: center.x + 0.2, y: center.y + 4.2))
+        facet.line(to: CGPoint(x: center.x - 2.8, y: center.y + 0.8))
+        facet.line(to: CGPoint(x: center.x + 0.2, y: center.y - 3.4))
+        facet.lineWidth = 1
+        facet.lineCapStyle = .round
+        NSColor.white.setStroke()
+        facet.stroke()
     }
 }
 
 final class AirInputView: NSView {
-    private enum Phase { case mouse, guide, authorizing, capturing }
-    private var phase = Phase.mouse
-    var awaitingPermission: Bool { phase == .authorizing }
+    private enum Phase { case idle, guide, authorizing, settings, capturing }
+    private var phase = Phase.idle
+    var awaitingPermission: Bool { phase == .authorizing || phase == .settings }
     private weak var canvas: SnowfieldCanvas?
     private let access: AirCameraAccess
+    private let preferences: UserDefaults
+    private static let guideSeenKey = "SnowfieldWelcomeCompleted"
+    private static let eraseHintSeenKey = "SnowfieldEraseTutorialCompleted"
     private var capture: AirVideoSource?
     private var gesture = AirGesture()
     private var plane = AirWritingPlane()
-    private let setPlane = NSButton(title: airText("Set writing plane","设定书写面"), target: nil, action: nil)
-    private let compactReach = NSButton(checkboxWithTitle: airText("Compact reach","小范围书写"),target: nil,action: nil)
-    private var hasUsedPinch = false
+    private var compactReach = UserDefaults.standard.bool(forKey: "AirDrawingCompactReach")
     private var inputHint: String {
-        if gesture.tuning.scheme == .pinch && !hasUsedPinch {
-            return airText("Pinch to write · Release to move · Sweep an open palm to erase",
-                           "捏合书写 · 松开移笔 · 张掌挥动擦除")
-        }
         guard gesture.tuning.usesWritingPlane else { return "" }
         switch plane.state {
         case .unset: return airText("Choose Set writing plane to place your canvas.","点击「设定书写面」，选择舒服的书写距离。")
@@ -51,14 +178,25 @@ final class AirInputView: NSView {
     private var handInFrame = false
     private var awaitingActivation = false
     private var isInteractive = false
-    private let picker = NSSegmentedControl(labels: [airText("Mouse Drawing","鼠标书写"), airText("Air Drawing","空中书写")],
-                                             trackingMode: .selectOne, target: nil, action: nil)
-    private let help = NSButton(title: "?", target: nil, action: nil)
-    private let card = NSVisualEffectView()
+    private let cameraControl = FrostedCapsule()
+    private let cameraButton = NSButton()
+    private let card = NSView()
+    private let eraseHint = EraseHintView()
+    private let gestureInfoGlass = FrostedCapsule(blendingMode: .withinWindow)
+    private let gestureInfoButton = GestureInfoButton(frame: .zero)
+    private let gestureHelp = NSView()
+    private let gestureHelpPinchArt = NSImageView()
+    private let gestureHelpEraseArt = NSImageView()
+    private var hoveringGestureInfo = false
+    private let title = NSTextField(wrappingLabelWithString: "")
     private let message = NSTextField(wrappingLabelWithString: "")
     private let primary = NSButton()
     private let secondary = NSButton()
-    private let tip = TipShadow(frame: CGRect(x: 0,y: 0,width: 26,height: 26))
+    private let buttons = NSStackView()
+    private var illustrationWidth: NSLayoutConstraint?
+    private let tip = AirCursor(frame: CGRect(x: 0, y: 0, width: 26, height: 26))
+    private var airOwnsCursor = false
+    private var hidSystemCursor = false
     private let hint = NSTextField(labelWithString: "")
     private var guide: String {
         let instruction: String
@@ -70,32 +208,30 @@ final class AirInputView: NSView {
             instruction = airText("Extend your index to write and bend it to lift.",
                                   "伸直食指书写，弯曲食指移笔。")
         case .pinch:
-            instruction = airText("Pinch thumb and index to write. Separate them to move. Your other fingers can rest in any position.",
-                                  "拇指与食指捏合书写，松开后可移到下一笔。其余三指可自由伸屈。")
+            instruction = airText("Pinch to write. Let go to lift your pen.",
+                                  "捏合落笔，松开抬笔。")
         case .space:
             instruction = airText("Aim with your index. Hold Space in Snowfield to write and release it to lift.",
                                   "用食指定位，在雪原中按住空格书写，松开移笔。")
         }
-        let erase = gesture.tuning.scheme == .space
-            ? airText("Click Smooth Snow to clear.", "点击「抚平雪地」可重新开始。")
-            : airText("Spread your fingers and sweep your palm to smooth the snow.", "五指张开，挥动手掌抚平经过的雪面。")
-        var steps = [instruction, erase]
+        var steps = [instruction]
         if gesture.tuning.usesWritingPlane {
             steps.insert(airText("Set the writing plane at a comfortable distance.", "先在舒适距离设定书写面。"), at: 0)
         }
-        steps.append(airText("Choose Mouse Drawing to stop the camera. Video stays on this Mac.",
-                             "选择「鼠标书写」关闭摄像头。画面仅在本机实时处理。"))
-        return steps.joined(separator: " ")
+        steps.append(airText("You can still draw with your mouse. Camera video stays on this Mac.",
+                             "也可以随时用鼠标画。摄像头画面仅在本机处理。"))
+        return steps.joined(separator: "\n\n")
     }
 #if DEBUG
     private var debug: AirDebugView?
     private let guides = AirGuides()
-    private let labButton = NSButton(title: "Air Drawing Lab", target: nil, action: nil)
     private let allowDebug: Bool
 #endif
 
-    init(canvas: SnowfieldCanvas, top: CGFloat, devMode: Bool, access: AirCameraAccess = AirCameraAccess()) {
+    init(canvas: SnowfieldCanvas, top: CGFloat, devMode: Bool, access: AirCameraAccess = AirCameraAccess(),
+         preferences: UserDefaults = .standard) {
         self.access = access
+        self.preferences = preferences
         self.canvas = canvas
 #if DEBUG
         allowDebug = devMode
@@ -103,154 +239,403 @@ final class AirInputView: NSView {
 #endif
         super.init(frame: canvas.bounds)
         autoresizingMask = [.width,.height]
-        picker.target = self
-        picker.action = #selector(selectInput)
-        picker.selectedSegment = 0
-        picker.setAccessibilityLabel(airText("Drawing input","书写方式"))
-        help.bezelStyle = .helpButton
-        help.title = ""
-        help.target = self
-        help.action = #selector(showHelp)
-        help.setAccessibilityLabel(airText("Air Drawing guide","空中书写指南"))
-        let controls = NSStackView(views: [picker,help])
-        controls.spacing = 8
-        setPlane.bezelStyle = .inline
-        setPlane.target = self
-        setPlane.action = #selector(placePlane)
-        setPlane.isHidden = true
-        controls.addArrangedSubview(setPlane)
-        compactReach.target = self
-        compactReach.action = #selector(changeReach)
-        compactReach.state = UserDefaults.standard.bool(forKey: "AirDrawingCompactReach") ? .on : .off
-        compactReach.toolTip = airText("Reach all four corners with your hand closer to the center of the camera.",
-                                       "在镜头中央用较小的动作写满屏幕四角。")
-        compactReach.isHidden = true
-        controls.addArrangedSubview(compactReach)
+        configureCameraControl(top: top)
 #if DEBUG
         if allowDebug {
-            labButton.bezelStyle = .inline
-            labButton.target = self
-            labButton.action = #selector(toggleDebug)
-            labButton.toolTip = "Air Drawing Lab (⌘⇧G)"
-            controls.addArrangedSubview(labButton)
             guides.frame = bounds
             guides.autoresizingMask = [.width,.height]
             guides.isHidden = true
-            addSubview(guides)
+            addSubview(guides, positioned: .below, relativeTo: cameraControl)
         }
 #endif
-        let glass = FrostedCapsule()
-        addSubview(glass)
-        glass.addSubview(controls)
-        card.material = .popover
-        card.blendingMode = .withinWindow
-        card.state = .active
-        card.wantsLayer = true
-        card.layer?.cornerRadius = 15
-        card.layer?.masksToBounds = true
-        let buttons = NSStackView(views: [primary,secondary])
-        for button in [primary,secondary] { button.target = self; button.bezelStyle = .rounded }
-        let body = NSStackView(views: [message,buttons])
-        body.orientation = .vertical
-        body.spacing = 10
-        body.alignment = .leading
-        card.addSubview(body)
-        addSubview(card)
-        addSubview(hint)
-        addSubview(tip, positioned: .below, relativeTo: glass)
-        tip.alphaValue = 0
-        hint.textColor = .secondaryLabelColor
+        addSubview(tip, positioned: .below, relativeTo: cameraControl)
+        tip.isHidden = true
         hint.font = .systemFont(ofSize: 12)
-        for view in [glass,controls,card,body,hint] { view.translatesAutoresizingMaskIntoConstraints = false }
+        hint.textColor = .secondaryLabelColor
+        hint.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(hint)
         NSLayoutConstraint.activate([
-            glass.topAnchor.constraint(equalTo: topAnchor,constant: top),
-            glass.centerXAnchor.constraint(equalTo: centerXAnchor),
-            glass.heightAnchor.constraint(equalToConstant: 36),
-            controls.centerYAnchor.constraint(equalTo: glass.centerYAnchor),
-            controls.leadingAnchor.constraint(equalTo: glass.leadingAnchor,constant: 12),
-            controls.trailingAnchor.constraint(equalTo: glass.trailingAnchor,constant: -12),
-            card.centerXAnchor.constraint(equalTo: centerXAnchor),
-            card.topAnchor.constraint(equalTo: glass.bottomAnchor,constant: 10),
-            card.widthAnchor.constraint(equalToConstant: 360),
-            body.topAnchor.constraint(equalTo: card.topAnchor,constant: 14),
-            body.bottomAnchor.constraint(equalTo: card.bottomAnchor,constant: -14),
-            body.leadingAnchor.constraint(equalTo: card.leadingAnchor,constant: 16),
-            body.trailingAnchor.constraint(equalTo: card.trailingAnchor,constant: -16),
-            message.widthAnchor.constraint(equalTo: body.widthAnchor),
             hint.centerXAnchor.constraint(equalTo: centerXAnchor),
-            hint.topAnchor.constraint(equalTo: glass.bottomAnchor,constant: 8)
+            hint.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -24),
+            hint.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -48)
+        ])
+        configureCard()
+        configureGestureHelp()
+        configureEraseHint()
+    }
+
+    private func configureCameraControl(top: CGFloat) {
+        cameraControl.translatesAutoresizingMaskIntoConstraints = false
+        cameraButton.translatesAutoresizingMaskIntoConstraints = false
+        cameraButton.isBordered = false
+        cameraButton.target = self
+        cameraButton.isEnabled = false
+        cameraButton.action = #selector(showCameraControls)
+        cameraButton.contentTintColor = NSColor(srgbRed: 0.23, green: 0.32, blue: 0.41, alpha: 1)
+        addSubview(cameraControl)
+        cameraControl.addSubview(cameraButton)
+        let fallback = cameraControl.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -24)
+        fallback.priority = .defaultLow
+        NSLayoutConstraint.activate([
+            cameraControl.topAnchor.constraint(equalTo: topAnchor, constant: top),
+            cameraControl.widthAnchor.constraint(equalToConstant: 36),
+            cameraControl.heightAnchor.constraint(equalTo: cameraControl.widthAnchor),
+            fallback,
+            cameraButton.leadingAnchor.constraint(equalTo: cameraControl.leadingAnchor),
+            cameraButton.trailingAnchor.constraint(equalTo: cameraControl.trailingAnchor),
+            cameraButton.topAnchor.constraint(equalTo: cameraControl.topAnchor),
+            cameraButton.bottomAnchor.constraint(equalTo: cameraControl.bottomAnchor)
+        ])
+        updateCameraButton()
+    }
+
+    func placeCameraControl(before view: NSView) {
+        cameraControl.trailingAnchor.constraint(equalTo: view.leadingAnchor, constant: -8).isActive = true
+    }
+
+    private func updateCameraButton() {
+        let live = phase == .capturing
+        let label = live ? airText("Camera options", "摄像头选项") : airText("Air Drawing", "空中书写")
+        cameraButton.image = NSImage(systemSymbolName: live ? "video.fill" : "video", accessibilityDescription: label)?
+            .withSymbolConfiguration(.init(pointSize: 14, weight: .medium))
+        cameraButton.setAccessibilityLabel(label)
+        cameraButton.toolTip = label
+    }
+
+    private func styleCard(_ view: NSView, radius: CGFloat) {
+        view.appearance = NSAppearance(named: .darkAqua)
+        view.wantsLayer = true
+        let glass = FrostedCapsule(cornerRadius: radius, blendingMode: .withinWindow)
+        let frost = GlassEdgeFrost(shape: .card(radius: radius))
+        for material in [glass, frost] as [NSView] {
+            material.frame = view.bounds
+            material.autoresizingMask = [.width, .height]
+            view.addSubview(material)
+        }
+    }
+
+    private func illustration(named name: String, extension fileExtension: String) -> NSImage? {
+        if let url = Bundle.main.url(forResource: name, withExtension: fileExtension) {
+            return NSImage(contentsOf: url)
+        }
+        // Packaged builds install these illustrations directly in the app's Resources.
+        // Bundle.module traps when the standalone SwiftPM resource bundle is absent.
+        guard Bundle.main.bundleURL.pathExtension != "app" else { return nil }
+        return Bundle.module.url(forResource: name, withExtension: fileExtension, subdirectory: "Branding")
+            .flatMap { NSImage(contentsOf: $0) }
+    }
+
+    private func configureCard() {
+        styleCard(card, radius: 22)
+        let illustration = NSImageView()
+        illustration.image = self.illustration(named: "AirDrawingGuide", extension: "png")
+        illustration.imageScaling = .scaleProportionallyUpOrDown
+        illustration.setAccessibilityLabel(airText("Hand making a pinch gesture", "捏合手势插画"))
+        title.font = .systemFont(ofSize: 23, weight: .semibold)
+        title.textColor = .white
+        message.font = .systemFont(ofSize: 14)
+        message.textColor = .white.withAlphaComponent(0.88)
+        message.allowsDefaultTighteningForTruncation = false
+        for button in [primary, secondary] {
+            button.target = self
+            button.bezelStyle = .rounded
+            buttons.addArrangedSubview(button)
+        }
+        primary.bezelColor = NSColor(srgbRed: 0.19, green: 0.37, blue: 0.51, alpha: 1)
+        buttons.spacing = 8
+        let body = NSStackView(views: [title, message, buttons])
+        body.orientation = .vertical
+        body.alignment = .leading
+        body.spacing = 8
+        body.setCustomSpacing(16, after: message)
+        addSubview(card)
+        card.addSubview(illustration)
+        card.addSubview(body)
+        for view in [card, illustration, body] { view.translatesAutoresizingMaskIntoConstraints = false }
+        let width = card.widthAnchor.constraint(equalToConstant: 610)
+        width.priority = .defaultHigh
+        let illustrationWidth = illustration.widthAnchor.constraint(equalToConstant: 160)
+        self.illustrationWidth = illustrationWidth
+        NSLayoutConstraint.activate([
+            width,
+            card.centerXAnchor.constraint(equalTo: centerXAnchor),
+            card.centerYAnchor.constraint(equalTo: centerYAnchor),
+            card.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 18),
+            card.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -18),
+            card.heightAnchor.constraint(greaterThanOrEqualTo: illustration.heightAnchor, constant: 44),
+            illustrationWidth,
+            illustration.heightAnchor.constraint(equalTo: illustration.widthAnchor),
+            illustration.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 22),
+            illustration.centerYAnchor.constraint(equalTo: card.centerYAnchor),
+            body.leadingAnchor.constraint(equalTo: illustration.trailingAnchor, constant: 14),
+            body.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -22),
+            body.centerYAnchor.constraint(equalTo: card.centerYAnchor),
+            body.topAnchor.constraint(greaterThanOrEqualTo: card.topAnchor, constant: 22),
+            body.bottomAnchor.constraint(lessThanOrEqualTo: card.bottomAnchor, constant: -22),
+            title.widthAnchor.constraint(equalTo: body.widthAnchor),
+            message.widthAnchor.constraint(equalTo: body.widthAnchor)
         ])
         card.isHidden = true
+    }
+
+    private func configureEraseHint() {
+        styleCard(eraseHint, radius: 16)
+        eraseHint.onCompleted = { [weak self] in
+            self?.preferences.set(true, forKey: Self.eraseHintSeenKey)
+        }
+        let art = eraseHint.illustration
+        configureEraseArt(art)
+        let row = gestureRow(art: art, text: airText("Open palm, sweep!", "张开手，扫一把！"))
+        eraseHint.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(eraseHint, positioned: .below, relativeTo: card)
+        eraseHint.addSubview(row)
+        NSLayoutConstraint.activate([
+            eraseHint.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -24),
+            eraseHint.bottomAnchor.constraint(equalTo: gestureInfoGlass.topAnchor, constant: -10),
+            row.leadingAnchor.constraint(equalTo: eraseHint.leadingAnchor, constant: 10),
+            row.trailingAnchor.constraint(equalTo: eraseHint.trailingAnchor, constant: -16),
+            row.topAnchor.constraint(equalTo: eraseHint.topAnchor, constant: 6),
+            row.bottomAnchor.constraint(equalTo: eraseHint.bottomAnchor, constant: -6)
+        ])
+        eraseHint.isHidden = true
+    }
+
+    private func configureEraseArt(_ art: NSImageView) {
+        art.image = illustration(named: "AirEraseGuide", extension: "gif")
+            ?? illustration(named: "AirEraseGuide", extension: "png")
+        art.setAccessibilityLabel(airText("An open palm sweeping a snow line away", "手掌扫去雪痕"))
+    }
+
+    private func gestureRow(art: NSImageView, text: String) -> NSStackView {
+        art.imageScaling = .scaleProportionallyUpOrDown
+        art.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            art.widthAnchor.constraint(equalToConstant: 88),
+            art.heightAnchor.constraint(equalToConstant: 50)
+        ])
+        let label = NSTextField(labelWithString: text)
+        label.font = .systemFont(ofSize: 14, weight: .semibold)
+        label.textColor = .white
+        let row = NSStackView(views: [art, label])
+        row.spacing = 8
+        row.alignment = .centerY
+        row.translatesAutoresizingMaskIntoConstraints = false
+        return row
+    }
+
+    private func configureGestureHelp() {
+        let label = airText("Air drawing gestures", "空中书写手势")
+        let icon = NSImage(systemSymbolName: "info", accessibilityDescription: label)
+        gestureInfoButton.image = icon?.withSymbolConfiguration(.init(pointSize: 15, weight: .semibold))
+        gestureInfoButton.isBordered = false
+        gestureInfoButton.contentTintColor = .labelColor
+        gestureInfoButton.setAccessibilityLabel(label)
+        gestureInfoButton.target = self
+        gestureInfoButton.action = #selector(toggleGestureHelp)
+        gestureInfoButton.onHoverChanged = { [weak self] hovered in
+            guard let self else { return }
+            self.hoveringGestureInfo = hovered
+            self.setGestureHelpVisible(hovered)
+        }
+
+        styleCard(gestureHelp, radius: 16)
+        gestureHelpPinchArt.image = illustration(named: "AirDrawingGuide", extension: "gif")
+            ?? illustration(named: "AirDrawingGuide", extension: "png")
+        gestureHelpPinchArt.setAccessibilityLabel(airText("Hand making a pinch gesture", "捏合手势插画"))
+        configureEraseArt(gestureHelpEraseArt)
+        let drawRow = gestureRow(art: gestureHelpPinchArt, text: airText("Pinch to write, let go to lift!", "捏一下就写，松开就抬笔！"))
+        let eraseRow = gestureRow(art: gestureHelpEraseArt, text: airText("Open palm, sweep to erase!", "张开手，扫一把！"))
+        let rows = NSStackView(views: [drawRow, eraseRow])
+        rows.orientation = .vertical
+        rows.alignment = .leading
+        rows.spacing = 4
+
+        for view in [gestureInfoGlass, gestureInfoButton, gestureHelp, rows] as [NSView] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+        }
+        addSubview(gestureInfoGlass, positioned: .below, relativeTo: card)
+        addSubview(gestureHelp, positioned: .below, relativeTo: card)
+        gestureInfoGlass.addSubview(gestureInfoButton)
+        gestureHelp.addSubview(rows)
+        NSLayoutConstraint.activate([
+            gestureInfoGlass.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -24),
+            gestureInfoGlass.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -24),
+            gestureInfoGlass.widthAnchor.constraint(equalToConstant: 34),
+            gestureInfoGlass.heightAnchor.constraint(equalTo: gestureInfoGlass.widthAnchor),
+            gestureInfoButton.leadingAnchor.constraint(equalTo: gestureInfoGlass.leadingAnchor),
+            gestureInfoButton.trailingAnchor.constraint(equalTo: gestureInfoGlass.trailingAnchor),
+            gestureInfoButton.topAnchor.constraint(equalTo: gestureInfoGlass.topAnchor),
+            gestureInfoButton.bottomAnchor.constraint(equalTo: gestureInfoGlass.bottomAnchor),
+            gestureHelp.trailingAnchor.constraint(equalTo: gestureInfoGlass.trailingAnchor),
+            gestureHelp.bottomAnchor.constraint(equalTo: gestureInfoGlass.topAnchor, constant: -10),
+            rows.leadingAnchor.constraint(equalTo: gestureHelp.leadingAnchor, constant: 10),
+            rows.trailingAnchor.constraint(equalTo: gestureHelp.trailingAnchor, constant: -16),
+            rows.topAnchor.constraint(equalTo: gestureHelp.topAnchor, constant: 8),
+            rows.bottomAnchor.constraint(equalTo: gestureHelp.bottomAnchor, constant: -8)
+        ])
+        gestureHelp.isHidden = true
+        gestureInfoGlass.isHidden = true
+    }
+
+    @objc private func toggleGestureHelp() {
+        setGestureHelpVisible(hoveringGestureInfo || gestureHelp.isHidden)
+    }
+
+    private func setGestureHelpVisible(_ visible: Bool) {
+        guard visible, isInteractive else {
+            gestureHelp.isHidden = true
+            gestureHelpPinchArt.animates = false
+            gestureHelpEraseArt.animates = false
+            return
+        }
+        eraseHint.dismiss()
+        revealCard(gestureHelp, duration: 0.18)
+        let animate = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        gestureHelpPinchArt.animates = animate
+        gestureHelpEraseArt.animates = animate
+    }
+
+    private func showEraseHint() {
+        guard gesture.tuning.scheme != .space, gestureHelp.isHidden,
+              !preferences.bool(forKey: Self.eraseHintSeenKey) else { return }
+        eraseHint.reveal()
+    }
+
+    private func revealCard(_ view: NSView, duration: TimeInterval) {
+        guard view.isHidden else { return }
+        view.isHidden = false
+        let reducedMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        view.alphaValue = reducedMotion ? 1 : 0
+        guard !reducedMotion else { return }
+        let scale = CAKeyframeAnimation(keyPath: "transform.scale")
+        scale.values = [0.90, 1.025, 1.0]
+        scale.keyTimes = [0, 0.74, 1]
+        scale.duration = duration
+        scale.timingFunctions = [CAMediaTimingFunction(name: .easeOut), CAMediaTimingFunction(name: .easeInEaseOut)]
+        view.layer?.add(scale, forKey: "cardPop")
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = duration * 0.75
+            view.animator().alphaValue = 1
+        }
+    }
+
+    override func layout() {
+        let narrow = bounds.width < 535
+        illustrationWidth?.constant = narrow ? 96 : 160
+        buttons.orientation = narrow ? .vertical : .horizontal
+        buttons.alignment = narrow ? .leading : .centerY
+        super.layout()
     }
 
     required init?(coder: NSCoder) { nil }
     deinit {
         watchdog?.invalidate()
         capture?.stop()
+        if hidSystemCursor { NSCursor.setHiddenUntilMouseMoves(false) }
     }
     override func hitTest(_ point: NSPoint) -> NSView? {
         let hit = super.hitTest(point)
-        return hit === self || hit === hint ? nil : hit
+        return hit === self || hit === hint || hit === gestureHelp || hit?.isDescendant(of: gestureHelp) == true
+            ? nil : hit
     }
 
     func setInteractive(_ enabled: Bool) {
+        guard enabled != isInteractive else { return }
         isInteractive = enabled
-        picker.isEnabled = enabled
-        help.isEnabled = enabled
-#if DEBUG
-        labButton.isEnabled = enabled
-#endif
-        if !enabled { stop() }
+        cameraButton.isEnabled = enabled
+        gestureInfoGlass.isHidden = !enabled
+        if enabled {
+            if !preferences.bool(forKey: Self.guideSeenKey) {
+                guideCard()
+            } else if access.status() == .authorized {
+                authorize()
+            }
+        } else {
+            hoveringGestureInfo = false
+            setGestureHelpVisible(false)
+            stop()
+        }
     }
 
-    @objc private func selectInput() {
+    @objc private func showCameraControls() {
         guard isInteractive else { return }
-        if picker.selectedSegment == 0 { stop(); return }
-        if phase != .mouse { return }
-        canvas?.mouseDrawing = false
-        if !UserDefaults.standard.bool(forKey: "AirDrawingGuideSeen") ||
-            access.status() == .notDetermined {
-            phase = .guide
-            guideCard()
-        } else { authorize() }
+        switch phase {
+        case .idle, .guide:
+            if access.status() == .authorized {
+                authorize()
+            } else if preferences.bool(forKey: Self.guideSeenKey) {
+                if access.status() == .notDetermined { authorize() }
+                else { denied() }
+            } else {
+                guideCard()
+            }
+        case .authorizing, .settings: break
+        case .capturing:
+            let menu = NSMenu()
+            func item(_ title: String, _ action: Selector) -> NSMenuItem {
+                let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+                item.target = self
+                return item
+            }
+            _ = item(airText("Stop camera", "关闭摄像头"), #selector(stop))
+            if gesture.tuning.scheme == .pinch && gesture.tuning.fullFrame {
+                item(airText("Compact reach","小范围书写"), #selector(changeReach)).state = compactReach ? .on : .off
+            }
+            if gesture.tuning.usesWritingPlane {
+                _ = item(airText("Set writing plane","设定书写面"), #selector(placePlane))
+            }
+#if DEBUG
+            if allowDebug { _ = item("Air Drawing Lab", #selector(toggleDebug)) }
+#endif
+            menu.popUp(positioning: nil, at: CGPoint(x: 0, y: cameraButton.bounds.minY), in: cameraButton)
+        }
     }
 
-    private func present(_ text: String, _ title: String, _ action: Selector, cancel: Bool = false) {
+    private func present(_ heading: String, _ text: String, _ buttonTitle: String, _ action: Selector,
+                         cancel: Bool = false) {
         hint.stringValue = ""
+        title.stringValue = heading
         message.stringValue = text
-        primary.title = title
+        primary.title = buttonTitle
         primary.action = action
         secondary.isHidden = !cancel
-        secondary.title = airText("Use mouse","使用鼠标")
-        secondary.action = #selector(stop)
-        card.isHidden = false
-    }
-
-    @objc private func showHelp() {
-        if phase == .guide { guideCard(); return }
-        present(guide, airText("Got it","知道了"), #selector(closeCard))
+        secondary.title = airText("Continue with mouse","先用鼠标")
+        secondary.action = #selector(continueWithMouse)
+        revealCard(card, duration: 0.34)
     }
 
     private func guideCard() {
-        present(guide, airText("Enable camera","启用摄像头"), #selector(authorize), cancel: true)
+        phase = .guide
+        let cameraTitle: String
+        switch access.status() {
+        case .authorized: cameraTitle = airText("Start air drawing", "开始空中书写")
+        case .denied, .restricted: cameraTitle = airText("Set up camera", "设置摄像头")
+        default: cameraTitle = airText("Enable camera", "启用摄像头")
+        }
+        present(airText("Draw in the snow","在雪地上写字"), guide,
+                cameraTitle, #selector(authorize), cancel: true)
+    }
+
+    @objc private func continueWithMouse() {
+        preferences.set(true, forKey: Self.guideSeenKey)
+        stop()
     }
 
     @objc private func closeCard() { card.isHidden = true }
 
     @objc private func authorize() {
-        guard isInteractive, phase == .guide || phase == .mouse else { return }
+        guard isInteractive, phase == .guide || phase == .idle else { return }
         phase = .authorizing
-        UserDefaults.standard.set(true, forKey: "AirDrawingGuideSeen")
         closeCard()
         hint.stringValue = airText("Checking camera access…","正在检查摄像头权限…")
         let token = generation
         switch access.status() {
-        case .authorized: startIfVisible()
+        case .authorized: cameraAuthorized()
         case .notDetermined:
             access.request { [weak self] allowed in
                 DispatchQueue.main.async {
                     guard let self, self.generation == token else { return }
-                    if allowed { self.startIfVisible() } else { self.denied() }
+                    if allowed { self.cameraAuthorized() } else { self.denied() }
                 }
             }
         default: denied()
@@ -267,12 +652,25 @@ final class AirInputView: NSView {
     }
 
     @objc private func visibilityChanged() {
-        if window?.occlusionState.contains(.visible) == true { becameActive() }
-        else if phase == .capturing { stop() }
+        if window?.occlusionState.contains(.visible) == true {
+            if NSApp.isActive { becameActive() }
+        } else if phase == .capturing { stop() }
     }
 
     func becameActive() {
-        if awaitingActivation { startIfVisible() }
+        if phase == .settings {
+            if access.status() == .authorized {
+                phase = .authorizing
+                cameraAuthorized()
+            } else { denied() }
+        } else if awaitingActivation {
+            startIfVisible()
+        }
+    }
+
+    private func cameraAuthorized() {
+        preferences.set(true, forKey: Self.guideSeenKey)
+        startIfVisible()
     }
 
     private func startIfVisible() {
@@ -282,6 +680,7 @@ final class AirInputView: NSView {
         }
         awaitingActivation = false
         phase = .capturing
+        updateCameraButton()
         let token = generation
         let camera = access.create( { [weak self] frame in
             guard let self, self.generation == token else { return }
@@ -297,8 +696,6 @@ final class AirInputView: NSView {
         lastHandTime = lastFrameTime
         handInFrame = false
         watchdog = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in self?.checkCapture() }
-        setPlane.isHidden = !gesture.tuning.usesWritingPlane
-        compactReach.isHidden = gesture.tuning.scheme != .pinch || !gesture.tuning.fullFrame
         hint.stringValue = inputHint
         camera.start()
     }
@@ -312,7 +709,8 @@ final class AirInputView: NSView {
 
     @objc private func changeReach() {
         breakStroke()
-        UserDefaults.standard.set(compactReach.state == .on,forKey: "AirDrawingCompactReach")
+        compactReach.toggle()
+        UserDefaults.standard.set(compactReach, forKey: "AirDrawingCompactReach")
     }
 
     private func cameraFailure() {
@@ -349,22 +747,21 @@ final class AirInputView: NSView {
         watchdog = nil
         capture?.stop()
         capture = nil
-        setPlane.isHidden = true
-        compactReach.isHidden = true
-        hasUsedPinch = false
+        eraseHint.dismiss()
         plane = AirWritingPlane()
         awaitingActivation = false
         breakStroke()
         let tuning = gesture.tuning
         gesture = AirGesture()
         gesture.tuning = tuning
+#if DEBUG
         canvas?.pendingCaptureTime = nil
+#endif
         canvas?.configureStroke(AirTuning())
         canvas?.alphaValue = 1
         backdrop.clear()
-        phase = .mouse
-        picker.selectedSegment = 0
-        canvas?.mouseDrawing = true
+        phase = .idle
+        updateCameraButton()
         closeCard()
         hint.stringValue = ""
 #if DEBUG
@@ -376,31 +773,46 @@ final class AirInputView: NSView {
 
     func breakStroke() {
         spaceStart = nil
-        if gesture.strokeOpen { canvas?.receive(.ended(nil)) }
+        if gesture.strokeOpen { canvas?.receive(.ended(nil), from: .air) }
 #if DEBUG
         guides.reset()
 #endif
         gesture.lose()
         plane.interrupt()
-        showTip(nil, opacity: 0)
+        mouseDidTakeOver()
+    }
+
+    func mouseDidTakeOver() {
+        guard airOwnsCursor || hidSystemCursor else { return }
+        airOwnsCursor = false
+        tip.isHidden = true
+        tip.isWriting = false
+        if hidSystemCursor {
+            NSCursor.setHiddenUntilMouseMoves(false)
+            hidSystemCursor = false
+        }
     }
 
     private func denied() {
         stop()
-        present(airText("Camera access is off. Mouse Drawing is ready. You can allow access in Privacy & Security → Camera.",
-                        "摄像头权限未开启，已恢复鼠标书写。可在「隐私与安全性 → 摄像头」中授权。"),
+        present(airText("Camera access is off","摄像头权限未开启"),
+                airText("You can still draw with your mouse. To use your hand, allow SnowWord to use the camera in System Settings.",
+                        "你仍然可以用鼠标画。要用手书写，请在系统设置中允许 SnowWord 使用摄像头。"),
                 airText("System Settings","前往系统设置"), #selector(settings), cancel: true)
     }
 
     @objc private func settings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera") {
-            NSWorkspace.shared.open(url)
+            phase = .settings
+            closeCard()
+            if !NSWorkspace.shared.open(url) { denied() }
         }
     }
 
     private func unavailable() {
         stop()
-        present(airText("Camera unavailable or interrupted. Mouse Drawing is ready.","摄像头不可用或采集中断。已恢复鼠标书写。"),
+        present(airText("Camera unavailable","摄像头暂不可用"),
+                airText("You can keep drawing with your mouse.","你可以继续用鼠标画。"),
                 airText("Continue","继续"), #selector(closeCard))
     }
 
@@ -408,7 +820,7 @@ final class AirInputView: NSView {
         guard phase == .capturing, let canvas else { return }
         let now = ProcessInfo.processInfo.systemUptime
         let mapper = AirMapper(camera: frame.size, canvas: canvas.bounds.size, tuning: gesture.tuning,
-                               compactReach: compactReach.state == .on)
+                               compactReach: compactReach)
         let projection = AirProjection(camera: frame.size, canvas: canvas.bounds.size, mapper: mapper, aligned: layers.aligned)
         if layers.camera, let image = frame.preview {
             backdrop.display(image, projection: projection)
@@ -427,24 +839,28 @@ final class AirInputView: NSView {
                 plane.evaluate(hand, pose: pose, camera: frame.size,time: sampleTime,tuning: tuning)
             }
             if gesture.position == nil { plane.interrupt() }
-            if strokeWasOpen && !gesture.strokeOpen { canvas.receive(.ended(nil)) }
+            if strokeWasOpen && !gesture.strokeOpen { canvas.receive(.ended(nil), from: .air) }
             if gesture.state == .trackingLost { spaceStart = nil }
             if gesture.position != nil {
                 lastHandTime = now
-                if gesture.tuning.scheme == .pinch && gesture.writing { hasUsedPinch = true }
                 let nextHint = inputHint
                 if hint.stringValue != nextHint { hint.stringValue = nextHint }
             }
             if !gesture.samples.isEmpty {
+                if gesture.begins {
+                    showEraseHint()
+                    // Only a new stroke can take over after the mouse moves.
+                    if NSEvent.pressedMouseButtons == 0 { airOwnsCursor = true }
+                }
                 for (index,p) in gesture.samples.enumerated() {
-                    canvas.receive(gesture.begins && index == 0 ? .began(p) : .moved(p), captured: frame.captureHostTime)
+                    canvas.receive(gesture.begins && index == 0 ? .began(p) : .moved(p), from: .air, captured: frame.captureHostTime)
                 }
             } else if gesture.state == .erasing, let previousPosition = gesture.eraseFrom, let p = gesture.position,
                       let footprint = gesture.eraserFootprint {
                 canvas.erase(from: previousPosition,to: p,footprint: footprint,captured: frame.captureHostTime)
             }
         }
-        showTip(gesture.position, opacity: gesture.writing ? 0.23 : 1)
+        showTip(gesture.position, writing: gesture.writing)
 #if DEBUG
         if let debug {
             guides.update(frame: frame, gesture: gesture, mapper: mapper, projection: projection)
@@ -453,15 +869,20 @@ final class AirInputView: NSView {
 #endif
     }
 
-    private func showTip(_ point: CGPoint?, opacity: CGFloat) {
-        if let p = point {
-            tip.setFrameOrigin(CGPoint(x: p.x*bounds.width-tip.frame.width/2,
-                                       y: (1-p.y)*bounds.height-tip.frame.height/2))
+    private func showTip(_ point: CGPoint?, writing: Bool) {
+        guard let p = point else {
+            mouseDidTakeOver()
+            return
         }
-        let target = point == nil ? 0 : opacity
-        if tip.alphaValue != target {
-            NSAnimationContext.runAnimationGroup { ctx in ctx.duration = 0.09; tip.animator().alphaValue = target }
+        guard airOwnsCursor else { return }
+        if !hidSystemCursor, window?.isKeyWindow == true {
+            NSCursor.setHiddenUntilMouseMoves(true)
+            hidSystemCursor = true
         }
+        tip.isWriting = writing
+        tip.setFrameOrigin(CGPoint(x: p.x*bounds.width-tip.frame.width/2,
+                                   y: (1-p.y)*bounds.height-tip.frame.height/2))
+        tip.isHidden = false
     }
 
 #if DEBUG
@@ -499,8 +920,6 @@ final class AirInputView: NSView {
             guard let self else { return }
             self.breakStroke()
             self.gesture.tuning = tuning
-            self.setPlane.isHidden = self.phase != .capturing || !tuning.usesWritingPlane
-            self.compactReach.isHidden = self.phase != .capturing || tuning.scheme != .pinch || !tuning.fullFrame
             if self.phase == .capturing { self.hint.stringValue = self.inputHint }
             if self.phase == .guide { self.guideCard() }
             if self.phase == .capturing { self.canvas?.configureStroke(tuning) }

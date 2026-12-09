@@ -8,6 +8,8 @@ struct AirMapper {
     init(camera: CGSize, canvas: CGSize, tuning: AirTuning, compactReach: Bool = false) {
         mirrored = tuning.mirror
         fullFrame = tuning.fullFrame
+        let aspect = max(1, canvas.width) / max(1, canvas.height)
+            * max(1, camera.height) / max(1, camera.width)
         if fullFrame {
             // The detector still sees the whole sensor. Leave room beyond the
             // visible canvas for the knuckles and wrist at the end of a stroke.
@@ -15,13 +17,18 @@ struct AirMapper {
             // At the lower corners the wrist extends below and beside the pinch.
             if tuning.scheme == .pinch {
                 let writingArea = CGRect(x: 0.16,y: 0.27,width: 0.68,height: 0.64)
-                region = compactReach ? writingArea.insetBy(dx: 0.10,dy: 0.09) : writingArea
+                let reach = compactReach ? writingArea.insetBy(dx: 0.10,dy: 0.09) : writingArea
+                // Fit the canvas aspect inside comfortable reach so the camera and the brush
+                // share a uniform scale without moving the center of the writing area.
+                let width = min(reach.width, reach.height * aspect)
+                let height = min(reach.height, reach.width / aspect)
+                region = CGRect(x: reach.midX - width/2,y: reach.midY - height/2,
+                                width: width,height: height)
             } else {
                 region = sensor
             }
             return
         }
-        let aspect = canvas.width / max(1, canvas.height) * camera.height / max(1, camera.width)
         let w = min(tuning.activeWidth, tuning.activeHeight * aspect)
         let h = w / max(0.001, aspect)
         let width = min(1, w / tuning.sensitivityX)
@@ -154,10 +161,12 @@ struct AirGesture {
         pending = .hovering
     }
 
+    private var pinchRecoveryTime: Double { min(0.16, tuning.maxGap) }
+
     /// Freeze a short interruption without emitting any ink. Only a nearby
     /// pinch on the same hand can resume the stroke.
     private mutating func missingTip(_ reason: String, elapsed: Double) {
-        guard tuning.scheme == .pinch, strokeOpen, elapsed <= min(0.11,tuning.maxGap) else {
+        guard tuning.scheme == .pinch, strokeOpen, elapsed <= pinchRecoveryTime else {
             let palm = previousPalm
             lose(reason)
             if elapsed <= min(0.18,tuning.maxGap) { previousPalm = palm }
@@ -226,8 +235,14 @@ struct AirGesture {
             return (observation, current, displacement)
         }.sorted { $0.2 < $1.2 }
         guard let (selected, currentAnchors, distance) = candidates.first else {
-            if hands.isEmpty { missingTip("画面中未检出手",elapsed: dt) }
-            else { lose("掌指关节不足或与上一只手不匹配") }
+            if hands.isEmpty {
+                missingTip("画面中未检出手",elapsed: dt)
+            } else if tuning.scheme == .pinch, hands.count == 1,
+                      side == .unknown || hands[0].chirality == .unknown || hands[0].chirality == side {
+                missingTip("连续书写时暂时无法匹配掌指关节",elapsed: dt)
+            } else {
+                lose("掌指关节不足或与上一只手不匹配")
+            }
             return
         }
         guard candidates.count == 1 || candidates[1].2-distance > 0.055 else {
@@ -290,7 +305,11 @@ struct AirGesture {
                 palm = knuckleWidth.map { $0 / 0.75 } ?? (proximal ?? 0) * 2
             }
         }
-        guard palm > 0.035 else { lose("可见手部尺度不足"); return }
+        guard palm > 0.035 else {
+            if tuning.scheme == .pinch { missingTip("可见手部尺度不足",elapsed: dt) }
+            else { lose("可见手部尺度不足") }
+            return
+        }
         // Arc-to-chord ratio measures curvature in the camera plane independent of hand rotation.
         func finger(_ m: AirJoint, _ p: AirJoint, _ d: AirJoint, _ t: AirJoint) -> (straight: Double, reach: Double)? {
             guard let m = joint(m), let p = joint(p), let t = joint(t) else { return nil }
@@ -350,23 +369,31 @@ struct AirGesture {
                 break
             }
             let pinchRatio = pinchRatio ?? .infinity
-            // A blurred frame can shorten a projected bone and displace a tip at
-            // the same time. Freeze that one observation; a second open sample
-            // releases normally, while a nearby verified pinch can resume.
-            if writing, dt < 0.07, let priorRatio, pinchRatio-priorRatio > 0.08, pinchRatio < 0.35,
-               selected.padContact == .uncertain, let priorHand = hand {
-                let tips: [AirJoint] = [.thumbTip,.indexTip]
-                let confidenceDropped = tips.contains { key in
-                    guard let old = priorHand.joints[key], let new = selected.joints[key] else { return false }
-                    return old.confidence-new.confidence > 0.20 && new.confidence < 0.65
-                }
+            // Compare the distal bones with the last trusted frame. A
+            // landmark can jump away from the pinch while its own bone
+            // suddenly shrinks, even when Vision reports high confidence.
+            if strokeOpen, dt <= pinchRecoveryTime, selected.padContact == .uncertain,
+               let aperture = contactAperture, pinchRatio - (priorRatio ?? aperture) > 0.08 {
                 let bones: [(AirJoint,AirJoint)] = [(.thumbIP,.thumbTip),(.indexDIP,.indexTip)]
-                let lengthJumped = bones.contains { a,b in
-                    guard let oldA = anchors[a], let oldB = anchors[b], let newA = joint(a), let newB = joint(b),
-                          oldA.distance(oldB) > 0.01 else { return false }
-                    return !(0.75...1.33).contains(newA.distance(newB)/oldA.distance(oldB))
+                let shorteningLimit = pausedForTip ? 0.85 : 0.75
+                let shortenedAndJumped = bones.contains { base, key in
+                    guard let oldBase = anchors[base], let oldTip = anchors[key],
+                          let newBase = joint(base), let newTip = joint(key) else { return false }
+                    let oldLength = oldBase.distance(oldTip)
+                    let relativeMotion = CGPoint(x: (newTip.x-newBase.x)-(oldTip.x-oldBase.x),
+                                                 y: (newTip.y-newBase.y)-(oldTip.y-oldBase.y))
+                    return oldLength > 0.01 && newBase.distance(newTip) < oldLength*shorteningLimit
+                        && relativeMotion.distance(.zero) > palm*0.08
                 }
-                if confidenceDropped && lengthJumped {
+                let confidenceAndLengthJumped = dt < 0.07 && pinchRatio < 0.35 && bones.contains { base, key in
+                    guard let old = hand?.joints[key], let new = selected.joints[key],
+                          old.confidence-new.confidence > 0.20, new.confidence < 0.65,
+                          let oldBase = anchors[base], let oldTip = anchors[key],
+                          let newBase = joint(base), let newTip = joint(key) else { return false }
+                    let oldLength = oldBase.distance(oldTip)
+                    return oldLength > 0.01 && !(0.75...1.33).contains(newBase.distance(newTip)/oldLength)
+                }
+                if shortenedAndJumped || confidenceAndLengthJumped {
                     missingTip("指尖位置与指节长度瞬时跳变",elapsed: dt)
                     return
                 }
@@ -377,6 +404,7 @@ struct AirGesture {
             // a measurable offset between the two Vision landmarks.
             let tight = min(0.055,tuning.pinchDistance*0.55)
             var contactLikely = pinchRatio <= tight
+            var almostCoincidentAfterClosing = false
             if let thumb, let dip = joint(.indexDIP), let ip = joint(.thumbIP) {
                 let dx = thumb.x-tip.x, dy = thumb.y-tip.y
                 let indexLength = tip.distance(dip), thumbLength = thumb.distance(ip)
@@ -394,8 +422,15 @@ struct AirGesture {
                     // A closing movement followed by visible pad contact can acquire a
                     // face-on pinch. Once acquired, compare with the measured contact
                     // aperture for this stroke. A changing view angle alone needn't lift.
-                    let justClosed = time-lastOpenPinch < 0.6 && selected.padContact == .joined
-                        && pinchRatio <= tuning.pinchDistance && gap <= min(indexLength,thumbLength)*0.48
+                    let shortestTip = min(indexLength,thumbLength)
+                    let recentlyClosed = time-lastOpenPinch < 0.6
+                    let observedContact = selected.padContact == .joined
+                        && pinchRatio <= tuning.pinchDistance && gap <= shortestTip*0.48
+                    let closeGeometry = selected.padContact == .uncertain
+                        && pinchRatio <= min(0.06,tuning.pinchDistance*0.68) && gap <= shortestTip*0.32
+                    let justClosed = recentlyClosed && (observedContact || closeGeometry)
+                    almostCoincidentAfterClosing = recentlyClosed
+                        && pinchRatio <= min(0.045,tuning.pinchDistance*0.50) && gap <= shortestTip*0.25
                     let holding = contactAperture.map {
                         pinchRatio <= min(tuning.pinchDistance*1.5,$0+0.027) && gap <= min(indexLength,thumbLength)*0.68
                     } ?? false
@@ -403,19 +438,37 @@ struct AirGesture {
                                                       && gap <= min(indexLength,thumbLength)*0.55)
                 }
             }
-            pointing = selected.padContact != .gap && contactLikely
+            // A dark line at nearly coincident tips can come from the scene
+            // behind the pads. Require measured opening before it can lift an
+            // established tight pinch, and keep the original aperture as reference.
+            let stillTightlyPinched = strokeOpen && contactAperture.map {
+                pinchRatio <= min(tuning.pinchDistance*0.70,$0+0.012)
+            } == true
+            let appearanceAllowsInk = selected.padContact != .gap || stillTightlyPinched || almostCoincidentAfterClosing
+            pointing = appearanceAllowsInk && (contactLikely || almostCoincidentAfterClosing)
             // A transient dark/background sample during a stable pinch gets no
             // ink. Retain only the endpoint until contact returns nearby.
-            if selected.padContact == .gap, strokeOpen, time-lastSeen <= 0.075,
+            if !pointing, selected.padContact == .gap, strokeOpen, dt <= 0.075,
                let aperture = contactAperture, pinchRatio <= min(tuning.pinchDistance*1.2,aperture+0.022),
                priorRatio.map({ pinchRatio <= $0+0.016 }) ?? pausedForTip {
                 missingTip("两指间出现短暂指缝",elapsed: dt)
                 return
             }
+            if !pointing, strokeOpen, selected.padContact == .joined, let aperture = contactAperture {
+                // At a turn the reported tips can separate briefly while Vision
+                // still sees touching pads. Keep the stroke open without drawing
+                // from the uncertain positions.
+                let nearContact = pinchRatio <= min(tuning.pinchDistance * 1.35, aperture + 0.04)
+                let suddenOffset = pinchRatio <= tuning.pinchDistance * 1.9
+                    && (priorRatio.map { pinchRatio - $0 > 0.08 } ?? false)
+                if nearContact || suddenOffset {
+                    missingTip("捏合转向时指尖位置短暂不稳",elapsed: dt)
+                    return
+                }
+            }
             if pointing {
                 if contactAperture == nil {
                     contactAperture = pinchRatio
-                    lastOpenPinch = -.infinity
                 }
             } else {
                 contactAperture = nil
@@ -426,11 +479,15 @@ struct AirGesture {
         if pausedForTip {
             // The lock above rules out a different or ambiguous hand. Limit both
             // elapsed time and travel so reopening after a move starts a new stroke.
+            let travelLimit = (lastStrongPinch?.scale ?? palm) * (0.30 + 1.5 * min(dt, pinchRecoveryTime))
             let nearbyAnchors = currentAnchors.filter { key, p in
-                anchors[key].map { p.distance($0) <= palm*0.40 } ?? false
+                anchors[key].map { p.distance($0) <= travelLimit } ?? false
             }
-            if pointing, nearbyAnchors.count >= 2, dt <= min(0.11,tuning.maxGap),
-               let previousTip, tip.distance(previousTip) <= palm*0.30 {
+            let previousContact = anchors[.indexTip].flatMap { index in
+                anchors[.thumbTip].map { index.blend($0,0.5) }
+            }
+            if pointing, nearbyAnchors.count >= 2, dt <= pinchRecoveryTime,
+               let previousContact, let thumb, tip.blend(thumb,0.5).distance(previousContact) <= travelLimit {
                 pausedForTip = false
                 writing = true
             } else {
@@ -569,6 +626,7 @@ struct AirGesture {
         state = next
         guard state == .drawing else { return }
         begins = !writing
+        if begins && tuning.scheme == .pinch { lastOpenPinch = -.infinity }
         writing = true
         samples = begins ? candidate : [filtered]
         candidate.removeAll(keepingCapacity: true)

@@ -3,6 +3,62 @@ import XCTest
 @testable import WordsIntoSnow
 
 final class GlassMotionTests: XCTestCase {
+    func testMiniModeHintStaysUntilCloseAndDoesNotReappearAfterDismissal() throws {
+        guard let screen = NSScreen.main else { throw XCTSkip("Requires a display") }
+        let suite = "MiniModeHint." + UUID().uuidString
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+
+        let input = InputPanel(preferences: preferences)
+        defer {
+            input.setSurfaceSuspended(true)
+            input.orderOut(nil)
+        }
+
+        func collapse() {
+            input.configure(on: screen, reset: true)
+            input.showEntry(focus: false)
+            XCTAssertTrue(input.control(NSControl(), textView: NSTextView(),
+                                doCommandBy: #selector(NSResponder.cancelOperation(_:))))
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 1.03))
+            XCTAssertTrue(input.isCompact)
+        }
+        func visibleHint() -> MiniModeHintPanel? {
+            NSApp.windows.compactMap { $0 as? MiniModeHintPanel }.first(where: \.isVisible)
+        }
+
+        collapse()
+        let hint = try XCTUnwrap(visibleHint())
+        XCTAssertGreaterThan(hint.frame.minY, input.surfaceFrame.maxY)
+        XCTAssertTrue(screen.visibleFrame.contains(hint.frame))
+        XCTAssertFalse(hint.canBecomeKey)
+        let material = try XCTUnwrap(hint.contentView)
+        XCTAssertTrue(material.subviews.contains { $0 is GlassEdgeFrost })
+        hint.updatePointer(at: CGPoint(x: hint.frame.midX, y: hint.frame.midY))
+        XCTAssertTrue(hint.ignoresMouseEvents)
+
+        // The previous card timed out after eight seconds.
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 8.10))
+        XCTAssertTrue(visibleHint() === hint)
+
+        collapse()
+        XCTAssertTrue(visibleHint() === hint)
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        let views = descendants(material)
+        XCTAssertTrue(views.compactMap { $0 as? NSTextField }.contains { $0.stringValue == "Try it out!" })
+        let close = try XCTUnwrap(views.compactMap { $0 as? NSButton }.first {
+            $0.action == NSSelectorFromString("closeHint")
+        })
+        let closeRect = hint.convertToScreen(close.convert(close.bounds, to: nil))
+        hint.updatePointer(at: CGPoint(x: closeRect.midX, y: closeRect.midY))
+        XCTAssertFalse(hint.ignoresMouseEvents)
+        close.performClick(nil)
+        XCTAssertNil(visibleHint())
+
+        collapse()
+        XCTAssertNil(visibleHint())
+    }
+
     func testDefaultPlacementUsesTheLowerFifthOfTheUsableScreen() {
         let work = CGRect(x: -250, y: 64, width: 1512, height: 885)
         let center = GlassEdge.defaultCenter(in: work)
@@ -67,11 +123,14 @@ final class GlassMotionTests: XCTestCase {
         }
     }
 
-    func testDefaultMiniPositionUsesBothBottomAndRightInsets() {
-        let display = CGRect(x: -1400, y: 74, width: 1400, height: 850)
-        let button = GlassEdge.bottomRight(size: CGSize(width: 46, height: 46), in: display)
-        XCTAssertEqual(button.maxX, display.maxX - GlassEdge.clearance)
-        XCTAssertEqual(button.minY, display.minY + GlassEdge.clearance)
+    func testDefaultMiniPositionUsesTheSavedRightEdgeAndUsableBottomOffset() {
+        let display = CGRect(x: 0, y: 0, width: 1512, height: 949)
+        let usable = CGRect(x: 0, y: 64, width: 1512, height: 885)
+        let size = CGSize(width: 46, height: 46)
+        let center = GlassEdge.defaultMiniCenter(size: size, in: usable)
+        XCTAssertEqual(center, CGPoint(x: 1477, y: 90))
+        let button = GlassEdge.place(size: size, around: center, in: display, edge: .right)
+        XCTAssertEqual(button, CGRect(x: 1454, y: 67, width: 46, height: 46))
     }
 
     func testMiniReleasedAtTheTopParksOnTheSideWithTopClearance() {
@@ -83,6 +142,35 @@ final class GlassMotionTests: XCTestCase {
                                      in: display, edge: edge)
         XCTAssertEqual(target.maxX, display.maxX - GlassEdge.clearance)
         XCTAssertEqual(target.maxY, display.maxY - GlassEdge.clearance)
+    }
+
+    func testMiniActionsOpenInwardAndStayWithinTheUsableDisplay() {
+        let desktop = CGRect(x: -1000, y: 60, width: 1000, height: 800)
+        let size = CGSize(width: 46, height: 46)
+        let cases: [(GlassEdge, CGPoint, CGFloat, CGFloat)] = [
+            (.right, CGPoint(x: -34, y: 120), -1, 1),
+            (.right, CGPoint(x: -34, y: 460), -1, 0),
+            (.right, CGPoint(x: -34, y: 820), -1, -1),
+            (.left, CGPoint(x: -965, y: 120), 1, 1),
+            (.left, CGPoint(x: -965, y: 820), 1, -1),
+            (.bottom, CGPoint(x: -500, y: 95), 0, 1)
+        ]
+        for (edge, center, horizontal, vertical) in cases {
+            let mini = GlassEdge.place(size: size, around: center, in: desktop, edge: edge)
+            let menu = MiniActionsLayout(mini: mini, in: desktop)
+            XCTAssertTrue(desktop.contains(menu.frame))
+            if horizontal != 0 {
+                XCTAssertGreaterThan((menu.frame.midX - mini.midX) * horizontal, 25)
+            }
+            if vertical != 0 {
+                XCTAssertGreaterThan((menu.frame.midY - mini.midY) * vertical, 25)
+            }
+            XCTAssertTrue(menu.outline.contains(menu.keyboard))
+            XCTAssertTrue(menu.outline.contains(menu.drawing))
+            XCTAssertFalse(menu.outline.contains(CGPoint(x: 1, y: 1)))
+            XCTAssertFalse(menu.outline.contains(CGPoint(x: mini.midX - menu.frame.minX,
+                                                         y: mini.midY - menu.frame.minY)))
+        }
     }
 
     func testPeelDeformsThePaneAndTheDropBetweenRestingShapes() {
@@ -104,6 +192,58 @@ final class GlassMotionTests: XCTestCase {
         XCTAssertGreaterThan(after.drop.width, detached.drop.width)
         XCTAssertEqual(after.drop.width, after.drop.height)
         XCTAssertLessThan(after.drop.maxX, pane.maxX + 43)
+    }
+
+    func testCompactFrostStartsOnceAndCanResetForTheNextAppearance() async throws {
+        try await MainActor.run {
+            let frost = GlassEdgeFrost(shape: .mini)
+            frost.frame = CGRect(x: 0, y: 0, width: 46, height: 46)
+            frost.layout()
+            XCTAssertTrue(frost.isHidden)
+            frost.beginFormation()
+            XCTAssertFalse(frost.isHidden)
+            let layers = try XCTUnwrap(frost.layer?.sublayers)
+            XCTAssertTrue(layers.allSatisfy { $0.contents != nil })
+            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                for layer in layers {
+                    let growth = try XCTUnwrap(layer.animation(forKey: "frostFormation") as? CAKeyframeAnimation)
+                    XCTAssertEqual(growth.duration, 6)
+                    XCTAssertEqual(growth.values?.first as? NSNumber, 0)
+                    XCTAssertEqual(growth.values?.last as? NSNumber, 1)
+                }
+            }
+            frost.resetFormation()
+            XCTAssertTrue(frost.isHidden)
+            XCTAssertTrue(layers.allSatisfy { $0.animationKeys()?.isEmpty ?? true })
+            frost.beginFormation()
+            XCTAssertFalse(frost.isHidden)
+        }
+    }
+
+    func testPopoverFrostKeepsTheCenterClearAndIsDenserAtTheCorners() async throws {
+        try await MainActor.run {
+            let frost = GlassEdgeFrost(shape: .popover)
+            frost.frame = CGRect(x: 0, y: 0, width: 298, height: 330)
+            frost.layout()
+            let layers = try XCTUnwrap(frost.layer?.sublayers)
+            XCTAssertFalse(frost.isHidden)
+            XCTAssertTrue(layers.allSatisfy { $0.animationKeys()?.isEmpty ?? true })
+            let contents = try XCTUnwrap(layers.last?.contents)
+            XCTAssertEqual(CFGetTypeID(contents as CFTypeRef), CGImage.typeID)
+            let veil = contents as! CGImage
+            let data = try XCTUnwrap(veil.dataProvider?.data) as Data
+            func opacity(at x: Int, _ y: Int) -> Int {
+                Int(data[y * veil.bytesPerRow + x * 4 + 3])
+            }
+            XCTAssertEqual(opacity(at: veil.width / 2, veil.height / 2), 0)
+            let corner = (20..<48).reduce(0) { total, y in
+                total + (20..<48).reduce(0) { $0 + opacity(at: $1, y) }
+            }
+            let straightEdge = (20..<48).reduce(0) { total, y in
+                total + (284..<312).reduce(0) { $0 + opacity(at: $1, y) }
+            }
+            XCTAssertGreaterThan(corner, straightEdge)
+        }
     }
 
     func testCrystalBouncesOnceOnHoverWithoutMovingItsFrame() async throws {

@@ -36,6 +36,7 @@ struct AirTuning: Codable, Equatable {
     var pinchDistance = 0.09, jump = 1.25
     var spacing = 2.3, minMove = 0.0
 
+#if DEBUG
     struct Dial {
         let section: String, label: String, unit: String
         let key: WritableKeyPath<AirTuning, Double>
@@ -73,6 +74,7 @@ struct AirTuning: Codable, Equatable {
         fast.confirmTime = 0.035
         return [("Stability First", stable), ("Balanced", balanced), ("Responsiveness First", fast)]
     }
+#endif
 }
 
 #if DEBUG
@@ -87,6 +89,10 @@ struct AirPresetStore {
         return try encoder.encode(File(version: 3, tuning: tuning))
     }
     func parse(_ data: Data) throws -> AirTuning {
+        try validatedPreset(from: data).tuning
+    }
+
+    private func validatedPreset(from data: Data) throws -> File {
         guard data.count <= 32768 else { throw Invalid.parameters }
         let file = try JSONDecoder().decode(File.self, from: data)
         guard (1...3).contains(file.version) else { throw Invalid.parameters }
@@ -97,11 +103,13 @@ struct AirPresetStore {
             tuning.pinchDistance = min(0.10,max(0.035,AirTuning().pinchDistance * (tuning.pinchDistance / oldDefault)))
         }
         guard AirTuning.dials.allSatisfy({ $0.range.contains(tuning[keyPath: $0.key]) }) else { throw Invalid.parameters }
-        return tuning
+        return File(version: file.version, tuning: tuning)
     }
     var current: AirTuning {
-        guard let data = defaults.data(forKey: "AirLab.current"), var tuning = try? parse(data) else { return AirTuning() }
-        if (try? JSONDecoder().decode(File.self, from: data).version) == 1 { tuning.scheme = .pinch }
+        guard let data = defaults.data(forKey: "AirLab.current"),
+              let preset = try? validatedPreset(from: data) else { return AirTuning() }
+        var tuning = preset.tuning
+        if preset.version == 1 { tuning.scheme = .pinch }
         return tuning
     }
     func saveCurrent(_ tuning: AirTuning) throws { defaults.set(try export(tuning), forKey: "AirLab.current") }

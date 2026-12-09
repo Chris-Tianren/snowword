@@ -21,6 +21,23 @@ final class SnowfieldTests: XCTestCase {
         XCTAssertTrue(brush.takeDirtyRegion().isNull)
     }
 
+    func testMouseAndAirStrokesStayIndependentOnTheSameSnow() {
+        var brush = SnowfieldBrush(extent: CGSize(width: 400, height: 400))
+        brush.receive(.began(CGPoint(x: 0.1, y: 0.25)))
+        brush.receive(.began(CGPoint(x: 0.1, y: 0.75)), from: .air)
+        brush.receive(.moved(CGPoint(x: 0.5, y: 0.25)))
+        brush.receive(.moved(CGPoint(x: 0.5, y: 0.75)), from: .air)
+        brush.receive(.ended(CGPoint(x: 0.9, y: 0.25)))
+        brush.receive(.moved(CGPoint(x: 0.9, y: 0.75)), from: .air)
+        brush.receive(.ended(nil), from: .air)
+
+        for x in [0.2, 0.5, 0.8] {
+            XCTAssertLessThan(height(in: brush, x: x, y: 0.25), -1.8)
+            XCTAssertLessThan(height(in: brush, x: x, y: 0.75), -1.8)
+            XCTAssertEqual(height(in: brush, x: x, y: 0.5), 0)
+        }
+    }
+
     func testSeparateStrokesRetainTheirGapAndRetracingDeepensSnow() {
         var brush = SnowfieldBrush(extent: CGSize(width: 420, height: 300))
         brush.receive(.began(CGPoint(x: 0.25, y: 0.2)))
@@ -86,6 +103,33 @@ final class SnowfieldTests: XCTestCase {
         XCTAssertEqual(scene.snowMeltRemaining, 59.5)
     }
 
+    func testDesktopRenderingRecoversFromAStaleViewPauseWithoutWakingAnIdleScene() {
+        let size = CGSize(width: 320, height: 460)
+        let view = SnowView(frame: CGRect(origin: .zero, size: size))
+        let scene = SnowScene(size: size)
+        view.presentScene(scene)
+
+        scene.update(1)
+        XCTAssertTrue(view.isPaused)
+        scene.recoverRendering()
+        XCTAssertTrue(view.isPaused)
+
+        scene.setShelf(frame: CGRect(x: 50, y: 100, width: 220, height: 60))
+        XCTAssertFalse(view.isPaused)
+        scene.setDisplayPaused(true)
+        scene.recoverRendering()
+        XCTAssertTrue(view.isPaused)
+
+        scene.setDisplayPaused(false)
+        scene.toggleSnowfall()
+        scene.update(2)
+        view.isPaused = true // SpriteKit restores the state it saved during the dialog.
+        scene.recoverRendering()
+        XCTAssertFalse(view.isPaused)
+        scene.update(20)
+        XCTAssertEqual(scene.snowMeltRemaining, 60)
+    }
+
     func testBorderlessSnowfieldWindowCanBeConstructedOnScreen() throws {
         guard let screen = NSScreen.main, MTLCreateSystemDefaultDevice() != nil else {
             throw XCTSkip("A display and Metal device are required")
@@ -98,6 +142,22 @@ final class SnowfieldTests: XCTestCase {
         XCTAssertEqual(window.frame, screen.frame)
         XCTAssertTrue(window.canBecomeKey)
         XCTAssertFalse(window.canvas.acceptsStrokes)
+
+        func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+        let back = try XCTUnwrap(views(window.field).compactMap { $0 as? NSButton }.first {
+            $0.action == NSSelectorFromString("leaveSnowfield")
+        })
+        XCTAssertEqual(back.title, "")
+        XCTAssertEqual(back.imagePosition, .imageOnly)
+        XCTAssertNotNil(back.image)
+        XCTAssertTrue(back.toolTip?.hasSuffix("(Esc)") == true)
+        let escape = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero,
+            modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+            characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+        var exitRequests = 0
+        window.onExit = { exitRequests += 1 }
+        window.sendEvent(escape)
+        XCTAssertEqual(exitRequests, 1)
     }
 
     func testMetalMaterialRendersBaseTextureAndRelief() throws {

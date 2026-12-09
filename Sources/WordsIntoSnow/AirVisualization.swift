@@ -2,7 +2,7 @@ import AppKit
 
 struct AirLayers {
     var camera = true
-    var opacity = 0.24
+    var opacity = 0.18
     var aligned = false
     var skeleton = true, raw = true, filtered = true
     var rawTrace = false, filteredTrace = false, state = true, region = true
@@ -15,9 +15,13 @@ struct AirProjection {
     init(camera: CGSize, canvas: CGSize, mapper: AirMapper, aligned: Bool) {
         mirror = mapper.mirrored
         if mapper.fullFrame || aligned {
-            let r = mapper.region
-            let w = canvas.width/r.width, h = canvas.height/r.height
-            image = CGRect(x: -(mirror ? 1-r.maxX : r.minX)*w, y: -r.minY*h, width: w, height: h)
+            let region = mapper.region
+            let scale = max(canvas.width / (camera.width * region.width),
+                            canvas.height / (camera.height * region.height))
+            let width = camera.width * scale, height = camera.height * scale
+            let centerX = mirror ? 1 - region.midX : region.midX
+            image = CGRect(x: canvas.width/2 - centerX * width, y: canvas.height/2 - region.midY * height,
+                           width: width, height: height)
         } else {
             let scale = min(canvas.width/camera.width, canvas.height/camera.height)
             let w = camera.width*scale, h = camera.height*scale

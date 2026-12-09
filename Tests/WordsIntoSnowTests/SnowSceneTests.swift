@@ -6,8 +6,7 @@ final class SnowSceneTests: XCTestCase {
     func testFirstLaunchPointerTipHitsTheDAscender() throws {
         let size = CGSize(width: 1000, height: 720)
         let scene = SnowScene(size: size)
-        let words = try Lettering().makeLayout(for: "SnowWord", available: size,
-                                               heightLimit: scene.letteringHeightLimit)
+        let words = try Lettering().makeIntroduction(available: size, heightLimit: scene.letteringHeightLimit)
         scene.show(words, fadeDuration: 0, pointerGlyph: 8)
         let pointer = try XCTUnwrap(scene.childNode(withName: "//introduction-pointer"))
         let d = words.flatMap(\.masks).flatMap { $0.split(glyph: 8).struck }
@@ -19,31 +18,46 @@ final class SnowSceneTests: XCTestCase {
         XCTAssertEqual(scene.hit(at: scene.convert(pointer.position, from: sculpture)), .sculpture)
     }
 
-    func testFirstLaunchPointerMovesToRemainingSnowAndTheEditorWaits() throws {
-        let scene = SnowScene(size: CGSize(width: 600, height: 440))
-        let first = SnowMask(origin: CGPoint(x: -76, y: -8), width: 24, height: 16,
-                             pixels: Array(repeating: 1, count: 384))
-        let last = SnowMask(origin: CGPoint(x: 50, y: -8), width: 24, height: 16,
-                            pixels: Array(repeating: 1, count: 384), glyphs: Array(repeating: 2, count: 384))
+    func testFirstLaunchDropsTwoConnectedGroupsInTwoClicks() throws {
+        let size = CGSize(width: 1000, height: 720)
+        let scene = SnowScene(size: size)
+        let lettering = Lettering()
+        for available in [size, CGSize(width: 360, height: 500)] {
+            let layout = try lettering.makeIntroduction(available: available, heightLimit: scene.letteringHeightLimit)
+            XCTAssertEqual(layout.map(\.row), [0, 0])
+            XCTAssertEqual(layout.map { $0.masks.count }, [1, 1])
+            for (group, glyphs) in zip(layout, [1...4, 5...8]) {
+                let mask = try XCTUnwrap(group.masks.first)
+                for glyph in glyphs {
+                    XCTAssertFalse(mask.split(glyph: UInt8(glyph)).struck.isEmpty)
+                }
+            }
+        }
+
+        let words = try lettering.makeIntroduction(available: size, heightLimit: scene.letteringHeightLimit)
+        scene.setIntroductionSnow(true)
+        scene.show(words, fadeDuration: 0, pointerGlyph: 8)
         var completed = 0
         scene.onLineCleared = { completed += 1 }
-        scene.setIntroductionSnow(true)
-        scene.show([SnowWord(masks: [first, last], row: 0)], fadeDuration: 0, pointerGlyph: 2)
         let pointer = try XCTUnwrap(scene.childNode(withName: "//introduction-pointer"))
-        XCTAssertTrue(CGRect(origin: last.origin, size: last.size).contains(pointer.position))
-        XCTAssertEqual(completed, 0)
-        for frame in 0...90 { scene.update(Double(frame) / 30) }
-        XCTAssertTrue(scene.children.contains { $0.zPosition == 2 })
+        let sculpture = try XCTUnwrap(pointer.parent)
+        let first = try XCTUnwrap(words.first?.masks.first)
+        let last = try XCTUnwrap(words.last?.masks.first)
+        XCTAssertLessThan(first.origin.x + first.size.width, last.origin.x)
+        let gap = CGPoint(x: (first.origin.x + first.size.width + last.origin.x) / 2, y: 0)
+        XCTAssertNil(scene.hit(at: scene.convert(gap, from: sculpture)))
 
-        for _ in 0..<3 { scene.click(at: CGPoint(x: 362, y: 220)) }
+        let word = scene.convert(pointer.position, from: sculpture)
+        scene.click(at: word)
+        XCTAssertNil(scene.hit(at: word))
         XCTAssertTrue(scene.hasSnowwords)
-        XCTAssertLessThan(pointer.position.x, 0)
+        XCTAssertLessThan(pointer.position.x, gap.x)
         XCTAssertEqual(completed, 0)
 
-        for _ in 0..<3 { scene.click(at: CGPoint(x: 236, y: 220)) }
+        scene.click(at: scene.convert(pointer.position, from: sculpture))
         XCTAssertFalse(scene.hasSnowwords)
         XCTAssertNil(pointer.parent)
-        for frame in 91...160 { scene.update(Double(frame) / 30) }
+        for frame in 0...95 { scene.update(Double(frame) / 30) }
         XCTAssertEqual(completed, 1)
     }
 
@@ -374,8 +388,9 @@ final class SnowSceneTests: XCTestCase {
         let batches = charges.map { spill.gather($0, elapsed: 0.16) }.filter { $0 > 0 }
         XCTAssertEqual(batches.count, 1)
         let pieces = batches.flatMap { DockSpill.pieces(for: $0) }
-        XCTAssertEqual(pieces.count, 1)
-        XCTAssertNil(pieces.first?.shape)
+        XCTAssertEqual(pieces.filter { $0.shape != nil }.count, 1)
+        XCTAssertLessThan(pieces.map { $0.size.width }.max() ?? .infinity, 11)
+        XCTAssertTrue(pieces.contains { $0.shape == nil })
     }
 
     func testHeavyDockSpillIncludesABallABlockAndFineGrains() {
@@ -384,7 +399,7 @@ final class SnowSceneTests: XCTestCase {
         pile.configure(CGRect(x: 100, y: 63, width: 600, height: 1), terrain: .dock(radius: 16))
         for _ in 0..<4 { pile.deposit(3_000, at: 107) }
         let batches = (0..<4).map { _ in
-            let released = pile.releaseOverflow(above: 48, elapsed: 0.16)
+            let released = pile.releaseOverflow(above: 48 * SnowPile.dockDepthScale, elapsed: 0.16)
             pile.settle(maxStep: 3.1)
             return spill.gather(released.left, elapsed: 0.16)
         }.filter { $0 > 0 }
@@ -395,6 +410,28 @@ final class SnowSceneTests: XCTestCase {
         XCTAssertTrue(pieces.contains { $0.shape == nil && $0.size.width < 5 })
         XCTAssertGreaterThan(pieces.map { $0.size.width }.max() ?? 0, 12)
         XCTAssertTrue(pieces.allSatisfy { $0.size.width <= 24 })
+    }
+
+    func testDockSnowHasAShortLipAndTwoThirdsOfTheFlatDepth() {
+        let frame = CGRect(x: 100, y: 64, width: 900, height: 1)
+        let dock = SnowPile()
+        dock.configure(frame, terrain: .dock(radius: 17))
+        let flat = SnowPile()
+        flat.configure(frame)
+        for pile in [dock, flat] {
+            for x in stride(from: frame.minX, through: frame.maxX, by: 18) {
+                pile.deposit(10_000, at: x)
+            }
+            pile.animate(2)
+        }
+        func depth(_ pile: SnowPile, at x: CGFloat) -> CGFloat {
+            (pile.surface(at: x) ?? 0) - pile.support(at: x)
+        }
+        XCTAssertEqual(depth(dock, at: frame.midX), depth(flat, at: frame.midX) * 2 / 3, accuracy: 0.01)
+        XCTAssertEqual(depth(dock, at: frame.minX + 4), 0)
+        XCTAssertGreaterThan(depth(dock, at: frame.minX + 13), 12)
+        XCTAssertEqual(depth(dock, at: frame.maxX - 4), 0)
+        XCTAssertGreaterThan(depth(dock, at: frame.maxX - 13), 12)
     }
 
     func testSnowplowUsesTheDockEdgesAndFallsBackToTheScreenEdges() {

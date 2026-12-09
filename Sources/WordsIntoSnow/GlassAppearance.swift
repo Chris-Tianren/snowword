@@ -1,21 +1,27 @@
 import AppKit
+import SwiftUI
 
 final class FrostedCapsule: NSView {
     private let blur = NSVisualEffectView()
     private let liquidGlass: NSView?
+    private let contour: CGPath?
+    private let cornerRadius: CGFloat?
     private let finish: FrostFinish
     private let breathingRim: CAShapeLayer?
     private var materialFrame: CGRect = .zero
     private var clearMaterial = false
     private var hovered = false
 
-    init(ice: Bool = false) {
-        liquidGlass = Self.makeLiquidGlass()
-        finish = FrostFinish(ice: ice)
+    init(ice: Bool = false, contour: CGPath? = nil, cornerRadius: CGFloat? = nil,
+         blendingMode: NSVisualEffectView.BlendingMode = .behindWindow) {
+        self.contour = contour
+        self.cornerRadius = cornerRadius
+        liquidGlass = Self.makeLiquidGlass(contour: contour)
+        finish = FrostFinish(ice: ice, contour: contour, cornerRadius: cornerRadius)
         breathingRim = ice ? CAShapeLayer() : nil
         super.init(frame: .zero)
         blur.material = .popover
-        blur.blendingMode = .behindWindow
+        blur.blendingMode = blendingMode
         blur.state = .active
         blur.alphaValue = liquidGlass == nil ? 0.50 : 0.27
         blur.isHidden = ice && liquidGlass != nil
@@ -112,36 +118,60 @@ final class FrostedCapsule: NSView {
             breathingRim.path = rim.isEmpty ? nil : CGPath(ellipseIn: rim, transform: nil)
             CATransaction.commit()
         }
-        let radius = skin.height / 2
+        let radius = min(cornerRadius ?? skin.height / 2, skin.width / 2, skin.height / 2)
         #if compiler(>=6.2)
         if #available(macOS 26.0, *), let glass = liquidGlass as? NSGlassEffectView {
             glass.cornerRadius = radius
         }
         #endif
         guard !blur.isHidden else { return }
-        blur.maskImage = NSImage(size: skin.size, flipped: false) { rect in
+        blur.maskImage = NSImage(size: skin.size, flipped: false) { [contour] rect in
             NSColor.white.setFill()
-            NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+            if let contour, let context = NSGraphicsContext.current?.cgContext {
+                context.addPath(contour)
+                context.fillPath()
+            } else {
+                NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+            }
             return true
         }
     }
 
-    private static func makeLiquidGlass() -> NSView? {
+    private static func makeLiquidGlass(contour: CGPath?) -> NSView? {
         #if compiler(>=6.2)
-        if #available(macOS 26.0, *) { return NSGlassEffectView() }
+        if #available(macOS 26.0, *) {
+            if let contour {
+                return NSHostingView(rootView: Color.clear
+                    .glassEffect(.clear, in: GlassContour(outline: Path(contour))))
+            }
+            return NSGlassEffectView()
+        }
         #endif
         return nil
     }
 }
 
+private struct GlassContour: Shape {
+    let outline: Path
+
+    func path(in rect: CGRect) -> Path {
+        outline.applying(CGAffineTransform(a: 1, b: 0, c: 0, d: -1,
+                                                 tx: rect.minX, ty: rect.maxY))
+    }
+}
+
 private final class FrostFinish: NSView {
     private let ice: Bool
+    private let contour: CGPath?
+    private let cornerRadius: CGFloat?
     var frostedCrystal = false {
         didSet { if oldValue != frostedCrystal { needsDisplay = true } }
     }
 
-    init(ice: Bool) {
+    init(ice: Bool, contour: CGPath?, cornerRadius: CGFloat?) {
         self.ice = ice
+        self.contour = contour
+        self.cornerRadius = cornerRadius
         super.init(frame: .zero)
     }
 
@@ -160,8 +190,10 @@ private final class FrostFinish: NSView {
         guard pane.width > 0, pane.height > 0 else { return }
 
         context.saveGState()
-        let radius = pane.height / 2
-        context.addPath(CGPath(roundedRect: pane, cornerWidth: radius, cornerHeight: radius, transform: nil))
+        let radius = min(cornerRadius.map { max(0, $0 - 0.9) } ?? pane.height / 2,
+                         pane.width / 2, pane.height / 2)
+        let shape = contour ?? CGPath(roundedRect: pane, cornerWidth: radius, cornerHeight: radius, transform: nil)
+        context.addPath(shape)
         context.clip()
         let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let tint: CGFloat = ice ? 1 : 0.76
@@ -196,6 +228,12 @@ private final class FrostFinish: NSView {
         if ice || frostedCrystal {
             context.setFillColor(gray: dark ? 0.82 : 1, alpha: dark ? 0.16 : 0.41)
             context.fill(pane)
+        }
+        if contour != nil || cornerRadius != nil {
+            context.addPath(shape)
+            context.setStrokeColor(gray: 1, alpha: dark ? 0.24 : 0.56)
+            context.setLineWidth(1.4)
+            context.strokePath()
         }
         context.restoreGState()
     }
