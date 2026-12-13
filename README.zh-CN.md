@@ -13,7 +13,7 @@
 
 打开 SnowWord，让 Mac 桌面下场雪。打下一个名字、一句想说的话，或者就打个「雪」。按下回车，看它慢慢在桌面上凝成雪字。想自己写几笔，也可以去雪原，用鼠标或在空中写字。
 
-[下载 SnowWord 1.0.1](https://github.com/Chris-Tianren/snowword/releases/tag/v1.0.1) · [最新版本](https://github.com/Chris-Tianren/snowword/releases/latest) · Apple 芯片 Mac，macOS 13 或更新版本
+[下载 SnowWord 1.0.2](https://github.com/Chris-Tianren/snowword/releases/tag/v1.0.2) · [最新版本](https://github.com/Chris-Tianren/snowword/releases/latest) · Apple 芯片 Mac，macOS 13 或更新版本
 
 ![SnowWord 1.0.1 的首启画面，飘雪中悬着一行白色雪字，提示指针停在 d 的上缘](.github/assets/snowword-first-launch.png)
 
@@ -68,7 +68,7 @@
 
 ## 下载、构建与支持
 
-SnowWord 免费使用，雪景和手势识别可以离线运行。GitHub 的 1.0.1 安装包使用临时签名，尚未通过 Apple 公证，macOS 首次打开时可能拦截。也可以用 Swift 5.10 或更新版本在本机构建：
+SnowWord 免费使用，雪景和手势识别可以离线运行。GitHub 的 1.0.2 安装包使用临时签名，尚未通过 Apple 公证，macOS 首次打开时可能拦截。也可以用 Swift 5.10 或更新版本在本机构建：
 
 ```sh
 ./scripts/build-app.sh

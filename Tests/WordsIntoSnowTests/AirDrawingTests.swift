@@ -482,6 +482,35 @@ final class AirDrawingTests: XCTestCase {
         }
     }
 
+    func testDelayedCameraFramePausesOnlyAnEstablishedPinchAndRecoversNearby() {
+        let contact = pinchHand(x: 0.48, gap: 0.03, spread: false)
+        let nearby = pinchHand(x: 0.485, gap: 0.03, spread: false)
+        let released = pinchHand(x: 0.485, gap: 0.35, spread: false)
+        var gesture = AirGesture()
+        for index in 0..<4 {
+            gesture.update([contact], time: Double(index) / 30, camera: size, mapper: mapper)
+        }
+        XCTAssertTrue(gesture.writing)
+
+        gesture.pauseForDelayedFrame(elapsed: 0.04)
+        XCTAssertTrue(gesture.strokeOpen)
+        XCTAssertFalse(gesture.writing)
+        XCTAssertTrue(gesture.samples.isEmpty)
+        gesture.update([nearby], time: 5.0 / 30, camera: size, mapper: mapper)
+        XCTAssertTrue(gesture.writing)
+        XCTAssertFalse(gesture.begins)
+        XCTAssertEqual(gesture.samples.count, 1)
+
+        var timedOut = gesture
+        timedOut.pauseForDelayedFrame(elapsed: 0.17)
+        XCTAssertFalse(timedOut.strokeOpen)
+
+        gesture.pauseForDelayedFrame(elapsed: 0.04)
+        gesture.update([released], time: 7.0 / 30, camera: size, mapper: mapper)
+        XCTAssertFalse(gesture.strokeOpen)
+        XCTAssertTrue(gesture.samples.isEmpty)
+    }
+
     func testCornerRecoveryRequiresSameNearbyHandAndFreshContact() {
         let hand = pinchHand(x: 0.17,gap: 0.03,spread: false)
         for (next, tick) in [(pinchHand(x: 0.17,gap: 0.063,spread: false),5),
@@ -1135,7 +1164,7 @@ final class AirDrawingTests: XCTestCase {
         XCTAssertTrue(canvas.brush.heights == mouseSnow)
         let cursor = try XCTUnwrap(views(view).compactMap { $0 as? AirCursor }.first)
         XCTAssertFalse(cursor.isWriting)
-        XCTAssertTrue(cursor.isHidden)
+        XCTAssertFalse(cursor.isHidden)
         XCTAssertNil(cursor.hitTest(cursor.frame.origin))
         start = ProcessInfo.processInfo.systemUptime
         canvas.receive(.began(CGPoint(x: 0.2, y: 0.85)))

@@ -163,6 +163,12 @@ struct AirGesture {
 
     private var pinchRecoveryTime: Double { min(0.16, tuning.maxGap) }
 
+    mutating func pauseForDelayedFrame(elapsed: Double) {
+        samples.removeAll(keepingCapacity: true)
+        begins = false
+        missingTip("摄像头样本延迟", elapsed: elapsed)
+    }
+
     /// Freeze a short interruption without emitting any ink. Only a nearby
     /// pinch on the same hand can resume the stroke.
     private mutating func missingTip(_ reason: String, elapsed: Double) {

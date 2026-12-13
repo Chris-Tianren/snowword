@@ -181,6 +181,7 @@ final class AirInputView: NSView {
     private var generation = 0
     private var watchdog: Timer?
     private var lastFrameTime = 0.0
+    private var lastFreshFrameTime = 0.0
     private var lastHandTime = 0.0
     private var handInFrame = false
     private var awaitingActivation = false
@@ -202,7 +203,7 @@ final class AirInputView: NSView {
     private let buttons = NSStackView()
     private var illustrationWidth: NSLayoutConstraint?
     private let tip = AirCursor(frame: CGRect(x: 0, y: 0, width: 26, height: 26))
-    private var airOwnsCursor = false
+    private var mouseHasPriority = false
     private var hidSystemCursor = false
     private let hint = NSTextField(labelWithString: "")
     private var guide: String {
@@ -700,10 +701,12 @@ final class AirInputView: NSView {
         canvas?.configureStroke(gesture.tuning)
         camera.showPreview(layers.camera)
         lastFrameTime = ProcessInfo.processInfo.systemUptime
+        lastFreshFrameTime = lastFrameTime
         lastHandTime = lastFrameTime
         handInFrame = false
+        mouseHasPriority = false
         watchdog = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in self?.checkCapture() }
-        hint.stringValue = inputHint
+        hint.stringValue = airText("Looking for your hand…", "正在定位手指…")
         camera.start()
     }
 
@@ -786,12 +789,15 @@ final class AirInputView: NSView {
 #endif
         gesture.lose()
         plane.interrupt()
-        mouseDidTakeOver()
+        hideAirCursor()
     }
 
     func mouseDidTakeOver() {
-        guard airOwnsCursor || hidSystemCursor else { return }
-        airOwnsCursor = false
+        mouseHasPriority = true
+        hideAirCursor()
+    }
+
+    private func hideAirCursor() {
         tip.isHidden = true
         tip.isWriting = false
         if hidSystemCursor {
@@ -837,8 +843,14 @@ final class AirInputView: NSView {
         handInFrame = !frame.hands.isEmpty
         let strokeWasOpen = gesture.strokeOpen
         if now-frame.time >= gesture.tuning.maxGap {
-            breakStroke()
+            if strokeWasOpen, gesture.tuning.scheme == .pinch {
+                gesture.pauseForDelayedFrame(elapsed: now - lastFreshFrameTime)
+                if !gesture.strokeOpen { canvas.receive(.ended(nil), from: .air) }
+            } else {
+                breakStroke()
+            }
         } else {
+            lastFreshFrameTime = now
             let sampleTime = frame.samplePTS ?? frame.time
             let tuning = gesture.tuning
             gesture.update(frame.hands,time: sampleTime,camera: frame.size,mapper: mapper,
@@ -857,7 +869,7 @@ final class AirInputView: NSView {
                 if gesture.begins {
                     showEraseHint()
                     // Only a new stroke can take over after the mouse moves.
-                    if NSEvent.pressedMouseButtons == 0 { airOwnsCursor = true }
+                    if NSEvent.pressedMouseButtons == 0 { mouseHasPriority = false }
                 }
                 for (index,p) in gesture.samples.enumerated() {
                     canvas.receive(gesture.begins && index == 0 ? .began(p) : .moved(p), from: .air, captured: frame.captureHostTime)
@@ -878,10 +890,10 @@ final class AirInputView: NSView {
 
     private func showTip(_ point: CGPoint?, writing: Bool) {
         guard let p = point else {
-            mouseDidTakeOver()
+            hideAirCursor()
             return
         }
-        guard airOwnsCursor else { return }
+        guard !mouseHasPriority, NSEvent.pressedMouseButtons == 0 else { return }
         if !hidSystemCursor, window?.isKeyWindow == true {
             NSCursor.setHiddenUntilMouseMoves(true)
             hidSystemCursor = true
