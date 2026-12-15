@@ -13,7 +13,9 @@ Has it snowed where you live yet? Do you miss the snow, or are you still waiting
 
 Let it snow on your Mac. Type a name, a few words, or just “snow.” Press Return and watch your words take shape on the desktop. Or step into Snowfield and draw with your mouse or in the air.
 
-[Download SnowWord 1.0.2](https://github.com/Chris-Tianren/snowword/releases/tag/v1.0.2) · [Latest release](https://github.com/Chris-Tianren/snowword/releases/latest) · Apple silicon, macOS 13 or later
+[What’s new in 1.0.3](CHANGELOG.md) · Less redraw work as snow settles and melts, plus idle rendering pauses when snowfall is off.
+
+[Download SnowWord 1.0.3](https://github.com/Chris-Tianren/snowword/releases/tag/v1.0.3) · [Release history](https://github.com/Chris-Tianren/snowword/releases) · Apple silicon, macOS 13 or later
 
 ![SnowWord 1.0.1 at first launch, with suspended snow lettering and a small pointer on the d](.github/assets/snowword-first-launch.png)
 
@@ -68,7 +70,7 @@ Open Snowfield from the menu bar or mini snowflake. When SnowWord has focus, ⌘
 
 ## Download, build, and support
 
-SnowWord is free. The snow scenes and gesture recognition work offline. The GitHub 1.0.2 bundle uses an ad hoc signature and has not been notarized by Apple. macOS may block it on first launch. You can also build from source with Swift 5.10 or later:
+SnowWord is free. The snow scenes and gesture recognition work offline. The GitHub 1.0.3 bundle uses an ad hoc signature and has not been notarized by Apple. macOS may block it on first launch. You can also build from source with Swift 5.10 or later:
 
 ```sh
 ./scripts/build-app.sh

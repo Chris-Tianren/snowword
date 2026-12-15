@@ -194,7 +194,7 @@ final class SnowScene: SKScene, SKPhysicsContactDelegate {
     private var pileClock: CGFloat = 0
     private var stress: CGFloat = 0
     private var displayPaused = false
-    private var idleRendering = false
+    private(set) var idleRendering = false
     private var lastFrameAt = ProcessInfo.processInfo.systemUptime
     private var visibleArea: CGRect?
     private var dockSpan: CGRect?
@@ -373,6 +373,7 @@ final class SnowScene: SKScene, SKPhysicsContactDelegate {
 
     func show(_ words: [SnowWord], fadeDuration: TimeInterval, pointerGlyph: UInt8? = nil,
               onRevealed: (() -> Void)? = nil) {
+        wakeRendering()
         collapsePending = false
         acceptsHits = false
         sculpture.removeAllActions()
@@ -564,6 +565,7 @@ final class SnowScene: SKScene, SKPhysicsContactDelegate {
     }
 
     func reset() {
+        wakeRendering()
         sculpture.removeAllActions()
         sculpture.removeAllChildren()
         introductionPointer = nil
@@ -602,6 +604,7 @@ final class SnowScene: SKScene, SKPhysicsContactDelegate {
     }
 
     func seedShelf() {
+        wakeRendering()
         guard shelfVisible else { return }
         let width = shelf.maxX - shelf.minX
         for fraction: CGFloat in [0.14, 0.25, 0.32, 0.43, 0.64, 0.73, 0.80, 0.89] {
@@ -811,7 +814,9 @@ final class SnowScene: SKScene, SKPhysicsContactDelegate {
                 onLineCleared?()
             }
         }
-        if !shelfVisible && !introductionSnow && !snowplowActive && snowRate < 0.05 && flakes.isEmpty && fragments.isEmpty &&
+        let emptyShelf = !snowfallEnabled && !shelf.isMoving && shelf.snowArea == 0 &&
+            overflowLeft == 0 && overflowRight == 0 && !sweepActive
+        if (!shelfVisible || emptyShelf) && !introductionSnow && !snowplowActive && snowRate < 0.05 && flakes.isEmpty && fragments.isEmpty &&
             landings.isEmpty && edgePowder.children.isEmpty && !collapsePending && pieces.isEmpty &&
             !bottom.isMoving && !bottom.needsThinning(toward: bottomLimit) &&
             (snowfallEnabled || bottom.snowArea == 0) && plowLoad == 0 {
@@ -1321,7 +1326,7 @@ final class SnowScene: SKScene, SKPhysicsContactDelegate {
         }
         bottom.thin(toward: bottomLimit, elapsed: pileClock)
         bottom.settle(maxStep: 3.1)
-        bottom.refresh()
+        // animate() paints the settled profile later in this same frame.
         if shelfVisible {
             let limit: CGFloat = compactShelf ? 7 : 13
             let extra = shelf.releaseOverflow(above: limit, elapsed: pileClock)
@@ -1332,7 +1337,6 @@ final class SnowScene: SKScene, SKPhysicsContactDelegate {
             }
             shelf.thin(toward: limit, elapsed: pileClock)
             shelf.settle(maxStep: 1.5)
-            shelf.refresh()
             onHitGeometryChanged?()
         }
         pileClock = 0

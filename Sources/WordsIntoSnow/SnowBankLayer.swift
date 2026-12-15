@@ -5,7 +5,15 @@ import SpriteKit
 final class SnowBankLayer {
     let sprite = SKSpriteNode()
 
-    private struct Column {
+    // One unmasked raster per bank. Glass is applied only to the output copy.
+    private var previous: [Column] = []
+    private var origin = CGPoint.zero
+    private var raw = Data()
+    private var lastGlass: CGRect?
+    private(set) var shadedColumns = 0
+    var inspectRaster: ((Data) -> Void)?
+
+    private struct Column: Equatable {
         let base: CGFloat
         let crest: CGFloat
         let light: CGFloat
@@ -49,10 +57,30 @@ final class SnowBankLayer {
         }
         let firstY = Int(floor(lowest * scale))
         let rows = max(1, Int(ceil(highest * scale)) - firstY)
-        var pixels = Data(count: width * rows * 4)
+        let position = CGPoint(x: CGFloat(firstX) / scale, y: CGFloat(firstY) / scale)
+        let reuse = position == origin && previous.count == width && raw.count == width * rows * 4
+        shadedColumns = 0
+        sprite.position = position
+        if reuse && previous == columns && lastGlass == foregroundGlass && sprite.texture != nil {
+            sprite.isHidden = false
+            return
+        }
+        var pixels = reuse ? raw : Data(count: width * rows * 4)
         pixels.withUnsafeMutableBytes { buffer in
             let bytes = buffer.bindMemory(to: UInt8.self)
             for (index, column) in columns.enumerated() {
+                if reuse {
+                    let old = previous[index]
+                    if column == old { continue }
+                    // Clear the old silhouette, including pixels exposed by melting.
+                    let low = max(0, Int(floor(old.base * scale)) - firstY)
+                    let high = min(rows, Int(ceil(old.crest * scale)) - firstY)
+                    for row in low..<max(low, high) {
+                        let offset = ((rows - 1 - row) * width + index) * 4
+                        for channel in 0..<4 { bytes[offset + channel] = 0 }
+                    }
+                }
+                shadedColumns += 1
                 let depth = column.crest - column.base
                 guard depth > 0.04 else { continue }
                 let bottom = max(0, Int(floor(column.base * scale)) - firstY)
@@ -83,8 +111,12 @@ final class SnowBankLayer {
                     bytes[offset + 3] = UInt8(255 * alpha)
                 }
             }
-            // Only modify the handful of columns under the glass. Its lowermost rim stays in the snow.
-            if let glass = foregroundGlass {
+        }
+        let unmasked = pixels
+        if let glass = foregroundGlass {
+            pixels.withUnsafeMutableBytes { buffer in
+                let bytes = buffer.bindMemory(to: UInt8.self)
+                // Only modify the handful of columns under the glass. Its lowermost rim stays in the snow.
                 let begin = max(0, Int(floor(glass.minX * scale)) - firstX)
                 let end = min(width, Int(ceil(glass.maxX * scale)) - firstX)
                 for index in begin..<max(begin, end) {
@@ -102,6 +134,7 @@ final class SnowBankLayer {
                 }
             }
         }
+        inspectRaster?(pixels)
         guard let provider = CGDataProvider(data: pixels as CFData),
               let image = CGImage(width: width, height: rows, bitsPerComponent: 8, bitsPerPixel: 32,
                                   bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
@@ -109,7 +142,10 @@ final class SnowBankLayer {
                                   provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
         else { hide(); return }
         sprite.texture = SKTexture(cgImage: image)
-        sprite.position = CGPoint(x: CGFloat(firstX) / scale, y: CGFloat(firstY) / scale)
+        previous = columns
+        origin = position
+        raw = unmasked
+        lastGlass = foregroundGlass
         sprite.size = CGSize(width: CGFloat(width) / scale, height: CGFloat(rows) / scale)
         sprite.isHidden = false
     }
